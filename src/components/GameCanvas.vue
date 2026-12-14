@@ -2,10 +2,6 @@
   <div id='canvasWrapper'>
     <canvas
     id='gameCanvas'
-    :style="{ cursor: skipHovered ? 'pointer' : 'default' }"
-    v-on:click="this.processCanvasClick"
-    v-on:mousemove="this.processCanvasMouseMove"
-    v-on:mouseleave="skipHovered = false"
     v-on:fpsChanged="this.processFpsChange"
     v-on:keyModeChanged="this.processKeyModeChange"
     v-on:skinChanged="this.processSkinChange"
@@ -14,6 +10,17 @@
     v-on:resetGame="this.processReset"
     v-on:loadSong="this.processLoadSong"
     ></canvas>
+    <v-btn
+      v-if="showSkipButton"
+      color="blue darken-1"
+      class="skip-intro-btn"
+      :class="{ 'skip-intro-btn--above-fps': showFps }"
+      @click="onSkipButtonClick"
+    >
+      <v-icon left>mdi-skip-next</v-icon>
+      <span>{{ $t('general.skip') }}</span>
+      <span class="skip-key-badge ml-2">{{ skipKeyLabel }}</span>
+    </v-btn>
   </div>
 </template>
 
@@ -72,8 +79,7 @@ export default {
       mainTimeSound: null,
       firstNoteTime: null,
       hasSkipped: false,
-      skipHovered: false,
-      skipButtonBounds: null,
+      showSkipButton: false,
       startSongTimeout: null,
       loadId: 0,
       backgroundImage: null,
@@ -126,53 +132,58 @@ export default {
       particleSpeedMultiplier: 0.01,
     }
   },
-  computed: mapGetters([
-    'accuracySize',
-    'audioOffset',
-    'bmsStyle',
-    'backgroundOpacity',
-    'columnSize',
-    'comboPosition',
-    'comboSize',
-    'effectSize',
-    'fps',
-    'fpsSize',
-    'hitPosition',
-    'hitPosition',
-    'infoSize',
-    'judgementBounce',
-    'judgementPosition',
-    'judgementSize',
-    'judgementsSize',
-    'keyBindings',
-    'laneCoverBottomFade',
-    'laneCoverBottomPosition',
-    'laneCoverTopFade',
-    'laneCoverTopPosition',
-    'offsetSizeX',
-    'offsetSizeY',
-    'scrollSpeed',
-    'showAccuracy',
-    'showBackground',
-    'showCombo',
-    'showEffects',
-    'showFps',
-    'showHint',
-    'showInfo',
-    'showJudgement',
-    'showJudgements',
-    'showLaneCoverBottom',
-    'showLaneCoverTop',
-    'showLighting',
-    'showOffset',
-    'showReceptors',
-    'showSongMeter',
-    'skin',
-    'songMeterSize',
-    'upScroll',
-    'visualOffset',
-    'volume',
-  ]),
+  computed: {
+    ...mapGetters([
+      'accuracySize',
+      'audioOffset',
+      'bmsStyle',
+      'backgroundOpacity',
+      'columnSize',
+      'comboPosition',
+      'comboSize',
+      'effectSize',
+      'fps',
+      'fpsSize',
+      'hitPosition',
+      'hitPosition',
+      'infoSize',
+      'judgementBounce',
+      'judgementPosition',
+      'judgementSize',
+      'judgementsSize',
+      'keyBindings',
+      'laneCoverBottomFade',
+      'laneCoverBottomPosition',
+      'laneCoverTopFade',
+      'laneCoverTopPosition',
+      'offsetSizeX',
+      'offsetSizeY',
+      'scrollSpeed',
+      'showAccuracy',
+      'showBackground',
+      'showCombo',
+      'showEffects',
+      'showFps',
+      'showHint',
+      'showInfo',
+      'showJudgement',
+      'showJudgements',
+      'showLaneCoverBottom',
+      'showLaneCoverTop',
+      'showLighting',
+      'showOffset',
+      'showReceptors',
+      'showSongMeter',
+      'skin',
+      'songMeterSize',
+      'upScroll',
+      'visualOffset',
+      'volume',
+    ]),
+    skipKeyLabel() {
+      return (this.keyBindings['skip'] && this.keyBindings['skip'].key) || 'SPACE'
+    },
+  },
   methods: {
     ...mapActions([
       'changeGeneralParameter'
@@ -317,6 +328,7 @@ export default {
         this.pauseStartTime = now - this.pauseStopTime < this.countdownTime ? now + this.countdownTime - (now - this.pauseStopTime) : now
         this.countdownStartTime = -Infinity
         this.paused = true
+        this.showSkipButton = false
         this.resetTimeSounds()
       }
     },
@@ -346,8 +358,7 @@ export default {
       this.playStartTime = now - targetElapsedMs
       this.countdownStartTime = -Infinity
       this.hasSkipped = true
-      this.skipHovered = false
-      this.skipButtonBounds = null
+      this.showSkipButton = false
 
       for(let timeSound of this.timeSounds) {
         if(!timeSound.start) continue
@@ -373,46 +384,11 @@ export default {
       }
       this.checkTimeSounds()
     },
-    getCanvasCoords(event) {
-      if(this.canvas == null) return null
-      let rect = this.canvas.getBoundingClientRect()
-      if(rect.width <= 0 || rect.height <= 0) return null
-      let canvasAspect = this.canvas.width / this.canvas.height
-      let rectAspect = rect.width / rect.height
-      let drawWidth, drawHeight, offsetX, offsetY
-      if(rectAspect > canvasAspect) {
-        drawHeight = rect.height
-        drawWidth = drawHeight * canvasAspect
-        offsetX = (rect.width - drawWidth) / 2
-        offsetY = 0
-      } else {
-        drawWidth = rect.width
-        drawHeight = drawWidth / canvasAspect
-        offsetX = 0
-        offsetY = (rect.height - drawHeight) / 2
+    onSkipButtonClick(event) {
+      if(event && event.currentTarget) {
+        event.currentTarget.blur()
       }
-      return {
-        x: (event.clientX - rect.left - offsetX) * (this.canvas.width / drawWidth),
-        y: (event.clientY - rect.top - offsetY) * (this.canvas.height / drawHeight),
-      }
-    },
-    isInSkipButton(coords) {
-      if(coords == null || this.skipButtonBounds == null) return false
-      let b = this.skipButtonBounds
-      return coords.x >= b.x && coords.x <= b.x + b.width && coords.y >= b.y && coords.y <= b.y + b.height
-    },
-    processCanvasMouseMove(event) {
-      if(!this.canSkip()) {
-        this.skipHovered = false
-        return
-      }
-      this.skipHovered = this.isInSkipButton(this.getCanvasCoords(event))
-    },
-    processCanvasClick(event) {
-      if(!this.canSkip()) return
-      if(this.isInSkipButton(this.getCanvasCoords(event))) {
-        this.skipIntro()
-      }
+      this.skipIntro()
     },
     restart() {
       this.processLoadSong({ detail: this.difficulty, restart: true })
@@ -504,57 +480,12 @@ export default {
       }
       if(this.showFps)
         this.drawFps()
-      if(this.canSkip()) {
-        this.drawSkipButton()
-      } else {
-        this.skipButtonBounds = null
-        this.skipHovered = false
+      let shouldShowSkip = this.canSkip()
+      if(this.showSkipButton !== shouldShowSkip) {
+        this.showSkipButton = shouldShowSkip
       }
       if(now - this.lastOffsetChangeTime < this.offsetChangeTime)
         this.drawOffsetChange()
-    },
-    drawSkipButton() {
-      let skipKeyLabel = (this.keyBindings['skip'] && this.keyBindings['skip'].key) || 'SPACE'
-      let label = this.$t('general.skip').toUpperCase() + ' >> [' + skipKeyLabel + ']'
-      let fontSize = Math.max(16, Math.round(this.canvas.height * 0.032))
-      this.context.font = 'bold ' + fontSize + 'px Arial'
-      let textWidth = this.context.measureText(label).width
-      let padX = fontSize * 1.1
-      let padY = fontSize * 0.65
-      let width = textWidth + padX * 2
-      let height = fontSize + padY * 2
-      let margin = this.canvas.height * this.margin
-      let fpsOffset = this.showFps ? this.canvas.height * this.fpsSize + margin : 0
-      let x = this.canvas.width - margin - width
-      let y = this.canvas.height - margin - fpsOffset - height
-      let radius = height * 0.25
-
-      this.skipButtonBounds = { x, y, width, height }
-
-      this.context.save()
-      this.context.beginPath()
-      this.context.moveTo(x + radius, y)
-      this.context.lineTo(x + width - radius, y)
-      this.context.quadraticCurveTo(x + width, y, x + width, y + radius)
-      this.context.lineTo(x + width, y + height - radius)
-      this.context.quadraticCurveTo(x + width, y + height, x + width - radius, y + height)
-      this.context.lineTo(x + radius, y + height)
-      this.context.quadraticCurveTo(x, y + height, x, y + height - radius)
-      this.context.lineTo(x, y + radius)
-      this.context.quadraticCurveTo(x, y, x + radius, y)
-      this.context.closePath()
-
-      this.context.fillStyle = this.skipHovered ? 'rgba(25, 118, 210, 0.9)' : 'rgba(18, 24, 34, 0.78)'
-      this.context.fill()
-      this.context.lineWidth = Math.max(2, this.canvas.height * 0.003)
-      this.context.strokeStyle = this.skipHovered ? '#64b5f6' : '#1976d2'
-      this.context.stroke()
-
-      this.context.fillStyle = 'white'
-      this.context.textBaseline = 'middle'
-      this.context.textAlign = 'center'
-      this.context.fillText(label, x + width / 2, y + height / 2)
-      this.context.restore()
     },
     checkTimeSounds() {
       let now = this.getNow()
@@ -1240,10 +1171,11 @@ export default {
       this.processSkinChange()
     },
     processFullScreen() {
-      if(this.canvas.webkitRequestFullScreen) {
-        this.canvas.webkitRequestFullScreen()
-      } else {
-        this.canvas.requestFullscreen()
+      let target = this.$el || this.canvas
+      if(target.webkitRequestFullScreen) {
+        target.webkitRequestFullScreen()
+      } else if(target.requestFullscreen) {
+        target.requestFullscreen()
       }
     },
     processVolumeChange() {
@@ -1269,6 +1201,7 @@ export default {
       this.judgements = [0,0,0,0,0,0,0]
       this.playing = false
       this.paused = false
+      this.showSkipButton = false
       this.loading = true
       this.difficulty = event.detail
       this.keyMode = event.detail.beatmap.keys
@@ -1300,8 +1233,7 @@ export default {
       }
       this.firstNoteTime = minNoteStartTime < Infinity ? minNoteStartTime : null
       this.hasSkipped = false
-      this.skipHovered = false
-      this.skipButtonBounds = null
+      this.showSkipButton = false
       let scratchNotes = []
       if(this.keyMode == 8 && event.detail.mods.noscratch) {
         this.keyMode = 7
@@ -1465,8 +1397,7 @@ export default {
       this.loading = false
       this.playing = true
       this.hasSkipped = false
-      this.skipHovered = false
-      this.skipButtonBounds = null
+      this.showSkipButton = false
       this.playStartTime = now + leadInTime
       this.pauseStartTime = 0
       this.countdownStartTime = now + (leadInTime - this.countdownTime)
@@ -1617,10 +1548,28 @@ export default {
     object-fit: contain;
 }
 #canvasWrapper {
+  position: relative;
   width: 100%;
   height: 100%;
+  background-color: black;
   display: flex;
   justify-content: center;
   align-items: center;
+}
+.skip-intro-btn {
+  position: absolute;
+  right: 24px;
+  bottom: 24px;
+  z-index: 2;
+}
+.skip-intro-btn--above-fps {
+  bottom: 64px;
+}
+.skip-key-badge {
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.28);
+  font-size: 0.75rem;
+  line-height: 1.2;
 }
 </style>
