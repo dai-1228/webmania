@@ -2,6 +2,7 @@
   <div>
     <KeyBindInput v-model="computedPauseKey" :label="$t('options.keybinds.pause')"/>
     <KeyBindInput v-model="computedRestartKey" :label="$t('options.keybinds.restart')"/>
+    <KeyBindInput v-model="computedSkipKey" :label="$t('options.keybinds.skip')"/>
     <KeyBindInput v-model="computedFullScreenKey" :label="$t('options.keybinds.fullscreen')"/>
     <KeyBindInput v-model="computedIncrementAudioOffsetKey" :label="$t('options.keybinds.incrementoffset')"/>
     <KeyBindInput v-model="computedDecrementAudioOffsetKey" :label="$t('options.keybinds.decrementoffset')"/>
@@ -78,6 +79,14 @@ export default {
       },
       set (values) {
         this.changeKeyBind({ id: 'restart', value: values[0] })
+      }
+    },
+    computedSkipKey: {
+      get () {
+        return [this.keyBindings['skip'] || { code: 'Space', key: 'SPACE' }]
+      },
+      set (values) {
+        this.changeKeyBind({ id: 'skip', value: values[0] })
       }
     },
     computed1K: {

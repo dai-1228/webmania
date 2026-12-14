@@ -7,7 +7,8 @@
     "pick": "Pick a song or pattern",
     "pressanykey": "Press any game key to start",
     "paused": "Game paused",
-    "newaudiooffset": "New audio offset: "
+    "newaudiooffset": "New audio offset: ",
+    "skip": "Skip"
   },
   "header": {
     "fullscreen": "Fullscreen",
@@ -66,7 +67,8 @@
       "restart": "Restart",
       "fullscreen": "Fullscreen",
       "incrementoffset": "Increment Audio Offset",
-      "decrementoffset": "Decrement Audio Offset"
+      "decrementoffset": "Decrement Audio Offset",
+      "skip": "Skip Intro"
     }
   },
   "pickpattern": {

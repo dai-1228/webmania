@@ -2,6 +2,10 @@
   <div id='canvasWrapper'>
     <canvas
     id='gameCanvas'
+    :style="{ cursor: skipHovered ? 'pointer' : 'default' }"
+    v-on:click="this.processCanvasClick"
+    v-on:mousemove="this.processCanvasMouseMove"
+    v-on:mouseleave="skipHovered = false"
     v-on:fpsChanged="this.processFpsChange"
     v-on:keyModeChanged="this.processKeyModeChange"
     v-on:skinChanged="this.processSkinChange"
@@ -66,6 +70,10 @@ export default {
       hitSounds: {},
       timeSounds: [],
       mainTimeSound: null,
+      firstNoteTime: null,
+      hasSkipped: false,
+      skipHovered: false,
+      skipButtonBounds: null,
       startSongTimeout: null,
       loadId: 0,
       backgroundImage: null,
@@ -182,6 +190,13 @@ export default {
     },
     processKeyDown(event) {
       if(!event.repeat) {
+        let isTextInput = event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA' || event.target.isContentEditable)
+        let skipKeyCode = (this.keyBindings['skip'] && this.keyBindings['skip'].code) || 'Space'
+        if (!isTextInput && event.code == skipKeyCode && this.canSkip()) {
+          event.preventDefault()
+          this.skipIntro()
+          return
+        }
         if (event.code == this.keyBindings['pause'].code && !this.loading) {
           this.playPause()
         }
@@ -316,6 +331,89 @@ export default {
         }
       }
     },
+    getSkipLeadIn() {
+      return Math.max(2000, this.scrollSpeed)
+    },
+    canSkip() {
+      if(!this.playing || this.paused || this.hasSkipped || this.firstNoteTime == null) return false
+      let elapsedMs = this.getNow() - this.playStartTime
+      return (this.firstNoteTime - elapsedMs) > this.getSkipLeadIn() + 500
+    },
+    skipIntro() {
+      if(!this.canSkip()) return
+      let now = this.getNow()
+      let targetElapsedMs = this.firstNoteTime - this.getSkipLeadIn()
+      this.playStartTime = now - targetElapsedMs
+      this.countdownStartTime = -Infinity
+      this.hasSkipped = true
+      this.skipHovered = false
+      this.skipButtonBounds = null
+
+      for(let timeSound of this.timeSounds) {
+        if(!timeSound.start) continue
+        let hitSound = this.hitSounds[timeSound.name]
+        if(timeSound === this.mainTimeSound && hitSound != null && timeSound.id != null) {
+          let seekSeconds = (targetElapsedMs * this.songRate - timeSound.startTime - this.audioOffset) / 1000
+          if(seekSeconds >= hitSound.duration()) {
+            hitSound.stop(timeSound.id)
+          } else if(seekSeconds >= 0) {
+            hitSound.seek(seekSeconds, timeSound.id)
+          } else {
+            hitSound.stop(timeSound.id)
+            timeSound.start = false
+            timeSound.id = null
+          }
+        } else {
+          if(hitSound != null) {
+            hitSound.stop(timeSound.id)
+          }
+          timeSound.start = false
+          timeSound.id = null
+        }
+      }
+      this.checkTimeSounds()
+    },
+    getCanvasCoords(event) {
+      if(this.canvas == null) return null
+      let rect = this.canvas.getBoundingClientRect()
+      if(rect.width <= 0 || rect.height <= 0) return null
+      let canvasAspect = this.canvas.width / this.canvas.height
+      let rectAspect = rect.width / rect.height
+      let drawWidth, drawHeight, offsetX, offsetY
+      if(rectAspect > canvasAspect) {
+        drawHeight = rect.height
+        drawWidth = drawHeight * canvasAspect
+        offsetX = (rect.width - drawWidth) / 2
+        offsetY = 0
+      } else {
+        drawWidth = rect.width
+        drawHeight = drawWidth / canvasAspect
+        offsetX = 0
+        offsetY = (rect.height - drawHeight) / 2
+      }
+      return {
+        x: (event.clientX - rect.left - offsetX) * (this.canvas.width / drawWidth),
+        y: (event.clientY - rect.top - offsetY) * (this.canvas.height / drawHeight),
+      }
+    },
+    isInSkipButton(coords) {
+      if(coords == null || this.skipButtonBounds == null) return false
+      let b = this.skipButtonBounds
+      return coords.x >= b.x && coords.x <= b.x + b.width && coords.y >= b.y && coords.y <= b.y + b.height
+    },
+    processCanvasMouseMove(event) {
+      if(!this.canSkip()) {
+        this.skipHovered = false
+        return
+      }
+      this.skipHovered = this.isInSkipButton(this.getCanvasCoords(event))
+    },
+    processCanvasClick(event) {
+      if(!this.canSkip()) return
+      if(this.isInSkipButton(this.getCanvasCoords(event))) {
+        this.skipIntro()
+      }
+    },
     restart() {
       this.processLoadSong({ detail: this.difficulty, restart: true })
     },
@@ -406,8 +504,57 @@ export default {
       }
       if(this.showFps)
         this.drawFps()
+      if(this.canSkip()) {
+        this.drawSkipButton()
+      } else {
+        this.skipButtonBounds = null
+        this.skipHovered = false
+      }
       if(now - this.lastOffsetChangeTime < this.offsetChangeTime)
         this.drawOffsetChange()
+    },
+    drawSkipButton() {
+      let skipKeyLabel = (this.keyBindings['skip'] && this.keyBindings['skip'].key) || 'SPACE'
+      let label = this.$t('general.skip').toUpperCase() + ' >> [' + skipKeyLabel + ']'
+      let fontSize = Math.max(16, Math.round(this.canvas.height * 0.032))
+      this.context.font = 'bold ' + fontSize + 'px Arial'
+      let textWidth = this.context.measureText(label).width
+      let padX = fontSize * 1.1
+      let padY = fontSize * 0.65
+      let width = textWidth + padX * 2
+      let height = fontSize + padY * 2
+      let margin = this.canvas.height * this.margin
+      let fpsOffset = this.showFps ? this.canvas.height * this.fpsSize + margin : 0
+      let x = this.canvas.width - margin - width
+      let y = this.canvas.height - margin - fpsOffset - height
+      let radius = height * 0.25
+
+      this.skipButtonBounds = { x, y, width, height }
+
+      this.context.save()
+      this.context.beginPath()
+      this.context.moveTo(x + radius, y)
+      this.context.lineTo(x + width - radius, y)
+      this.context.quadraticCurveTo(x + width, y, x + width, y + radius)
+      this.context.lineTo(x + width, y + height - radius)
+      this.context.quadraticCurveTo(x + width, y + height, x + width - radius, y + height)
+      this.context.lineTo(x + radius, y + height)
+      this.context.quadraticCurveTo(x, y + height, x, y + height - radius)
+      this.context.lineTo(x, y + radius)
+      this.context.quadraticCurveTo(x, y, x + radius, y)
+      this.context.closePath()
+
+      this.context.fillStyle = this.skipHovered ? 'rgba(25, 118, 210, 0.9)' : 'rgba(18, 24, 34, 0.78)'
+      this.context.fill()
+      this.context.lineWidth = Math.max(2, this.canvas.height * 0.003)
+      this.context.strokeStyle = this.skipHovered ? '#64b5f6' : '#1976d2'
+      this.context.stroke()
+
+      this.context.fillStyle = 'white'
+      this.context.textBaseline = 'middle'
+      this.context.textAlign = 'center'
+      this.context.fillText(label, x + width / 2, y + height / 2)
+      this.context.restore()
     },
     checkTimeSounds() {
       let now = this.getNow()
@@ -1135,18 +1282,26 @@ export default {
       this.songRate = event.detail.songRate
       this.length = event.detail.beatmap.length * 1000 / this.songRate
       this.notes = []
+      let minNoteStartTime = Infinity
       for(let i = 0; i < event.detail.beatmap.keys; i++) {
         this.notes.push(new Queue())
       }
       for(let note of event.detail.beatmap.notes) {
+        let startTime = (note.startTime + (event.detail.beatmap.offset || 0)) / this.songRate
+        if(startTime < minNoteStartTime)
+          minNoteStartTime = startTime
         this.notes[note.key].push({
-          startTime: (note.startTime + (event.detail.beatmap.offset || 0)) / this.songRate ,
+          startTime: startTime,
           endTime: (note.endTime + (event.detail.beatmap.offset || 0)) / this.songRate ,
           hitSound: note.hitSound,
           objectName: note.objectName,
           timing: note.timing,
         })
       }
+      this.firstNoteTime = minNoteStartTime < Infinity ? minNoteStartTime : null
+      this.hasSkipped = false
+      this.skipHovered = false
+      this.skipButtonBounds = null
       let scratchNotes = []
       if(this.keyMode == 8 && event.detail.mods.noscratch) {
         this.keyMode = 7
@@ -1309,6 +1464,9 @@ export default {
       let leadInTime = Math.max(this.countdownTime, (this.difficulty && this.difficulty.beatmap && this.difficulty.beatmap.audioLeadIn) || 0)
       this.loading = false
       this.playing = true
+      this.hasSkipped = false
+      this.skipHovered = false
+      this.skipButtonBounds = null
       this.playStartTime = now + leadInTime
       this.pauseStartTime = 0
       this.countdownStartTime = now + (leadInTime - this.countdownTime)

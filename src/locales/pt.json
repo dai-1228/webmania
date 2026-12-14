@@ -7,7 +7,8 @@
     "pick": "Escolhe uma música ou um padrão",
     "pressanykey": "Pressiona qualquer tecla de jogo para começar",
     "paused": "Jogo pausado",
-    "newaudiooffset": "Nova sincronização auditiva: "
+    "newaudiooffset": "Nova sincronização auditiva: ",
+    "skip": "Saltar"
   },
   "header": {
     "fullscreen": "Ecrã inteiro",
@@ -66,7 +67,8 @@
       "restart": "Reiniciar",
       "fullscreen": "Ecrã inteiro",
       "incrementoffset": "Aumentar sincronização de áudio",
-      "decrementoffset": "Diminuir sincronização de áudio"
+      "decrementoffset": "Diminuir sincronização de áudio",
+      "skip": "Saltar introdução"
     }
   },
   "pickpattern": {

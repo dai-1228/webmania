@@ -83,6 +83,7 @@ const mutations = {
         decrementAudioOffset: { code: 'Minus', key: '-' },
         pause: { code: 'Backquote', key: '`' },
         restart: { code: 'KeyR', key: 'R' },
+        skip: { code: 'Space', key: 'SPACE' },
         1: [
           { code: 'Space', key: 'SPACE' },
         ],
@@ -292,6 +293,9 @@ const actions = {
         { code: 'NumpadAdd', key: '+' },
       ]
       configs.version = 0.4
+    }
+    if(!configs.keyBindings.skip) {
+      configs.keyBindings.skip = { code: 'Space', key: 'SPACE' }
     }
     commit('mutateConfigs', {
       value: configs
