@@ -307,6 +307,7 @@ function beatmapParser() {
       numberNotes: beatmap.nbNotes,
       numberLongnotes: beatmap.nbLns,
       backgroundFilename: beatmap.bgFilename,
+      audioFilename: beatmap.AudioFilename == 'virtual' ? null : beatmap.AudioFilename,
       notes: beatmap.notes,
       hitSoundsFilenames: Object.keys(beatmap.hitSounds),
       timeSounds: beatmap.timeSounds,

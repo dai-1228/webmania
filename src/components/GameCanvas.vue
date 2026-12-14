@@ -65,8 +65,8 @@ export default {
       songRate: 1,
       hitSounds: {},
       timeSounds: [],
-      loadedSounds: null,
-      totalSounds: null,
+      startSongTimeout: null,
+      loadId: 0,
       backgroundImage: null,
       /* General */
       helperCanvas: null,
@@ -402,14 +402,21 @@ export default {
     },
     checkTimeSounds() {
       for(let timeSound of this.timeSounds) {
-        if(!timeSound.start && Date.now() - this.playStartTime >= (timeSound.startTime + this.audioOffset) / this.songRate) {
+        if(timeSound.start || Date.now() - this.playStartTime < (timeSound.startTime + this.audioOffset) / this.songRate) continue
+        let hitSound = this.hitSounds[timeSound.name]
+        if(hitSound == null) {
           timeSound.start = true
-          if(this.hitSounds[timeSound.name] == null || (Date.now() - this.playStartTime - timeSound.startTime - this.audioOffset) / 1000 * this.songRate >= this.hitSounds[timeSound.name].duration()) continue
-          this.hitSounds[timeSound.name].once('play', () => {
-            this.hitSounds[timeSound.name].seek((Date.now() - this.playStartTime - timeSound.startTime - this.audioOffset) / 1000 * this.songRate , timeSound.id)
-          })
-          timeSound.id = this.hitSounds[timeSound.name].play()
-        } 
+          continue
+        }
+        // A sound may still be loading when its first playback time arrives.
+        // Keep it pending instead of permanently skipping it.
+        if(hitSound.state() != 'loaded') continue
+        timeSound.start = true
+        if((Date.now() - this.playStartTime - timeSound.startTime - this.audioOffset) / 1000 * this.songRate >= hitSound.duration()) continue
+        hitSound.once('play', () => {
+          hitSound.seek((Date.now() - this.playStartTime - timeSound.startTime - this.audioOffset) / 1000 * this.songRate , timeSound.id)
+        })
+        timeSound.id = hitSound.play()
       }
     },
     clear() {
@@ -1071,6 +1078,12 @@ export default {
     },
     processLoadSong(event) {
       if(event.restart && this.difficulty == null) return
+      if(this.startSongTimeout != null) {
+        clearTimeout(this.startSongTimeout)
+        this.startSongTimeout = null
+      }
+      this.loadId++
+      let loadId = this.loadId
       this.combo = 0
       this.accuracy = 0
       this.totalAccuracy = 0
@@ -1083,6 +1096,8 @@ export default {
       if(event.detail.image) {
         this.backgroundImage = new Image()
         this.backgroundImage.src = event.detail.image
+      } else {
+        this.backgroundImage = null
       }
       this.timingWindows = event.detail.timingWindows
       this.songRate = event.detail.songRate
@@ -1148,27 +1163,43 @@ export default {
         }
         this.hitSounds = {}
         this.timeSounds = []
-        this.loadedSounds = 0
-        this.totalSounds = 0
+
+        // Only load sounds used by the selected difficulty. A large archive
+        // can contain sounds for every difficulty, and waiting for all of
+        // them makes the song take much longer to start.
+        let usedHitSounds = event.detail.beatmap.hitSoundsFilenames != null
+          ? new Set(event.detail.beatmap.hitSoundsFilenames)
+          : null
+        if(usedHitSounds != null) {
+          if(event.detail.beatmap.timeSounds != null) {
+            for(let timeSound of event.detail.beatmap.timeSounds)
+              usedHitSounds.add(timeSound.name)
+          }
+          if(event.detail.beatmap.audioFilename != null)
+            usedHitSounds.add(event.detail.beatmap.audioFilename)
+        }
+
+        let hitSoundFormats = event.detail.hitSoundFormats || {}
         for(let hitSound of Object.entries(event.detail.hitSounds)) {
-          if(hitSound[1] == null)
+          if(hitSound[1] == null || (usedHitSounds != null && !usedHitSounds.has(hitSound[0])))
             continue
-          this.hitSounds[hitSound[0]] = new Howl({
+          // Object URLs have no file extension, so Howler needs the format.
+          let format = hitSoundFormats[hitSound[0]]
+          if(format == null) {
+            let extension = hitSound[0].match(/\.([a-zA-Z0-9]+)$/)
+            if(extension != null)
+              format = extension[1]
+          }
+          let howl = new Howl({
             src: [hitSound[1]],
             rate: this.songRate,
+            format: format != null ? [format] : undefined,
           })
-          this.totalSounds++
-          this.hitSounds[hitSound[0]].once('load', () => {
-            this.loadedSounds++
-            if(this.loadedSounds == this.totalSounds)
-              this.startSong()
+          howl.once('loaderror', () => {
+            if(this.hitSounds[hitSound[0]] === howl)
+              this.hitSounds[hitSound[0]] = null
           })
-          this.hitSounds[hitSound[0]].once('loaderror', () => {
-            this.hitSounds[hitSound[0]] = null
-            this.loadedSounds++
-            if(this.loadedSounds == this.totalSounds)
-              this.startSong()
-          })
+          this.hitSounds[hitSound[0]] = howl
         }
         for(let timeSound of event.detail.beatmap.timeSounds) {
           if(this.hitSounds[timeSound.name] == null) continue
@@ -1189,11 +1220,32 @@ export default {
         }
         this.timeSounds.sort((a,b) => a.startTime - b.startTime)
 
-        if(this.loadedSounds == this.totalSounds)
-          this.startSong()
+        let mainAudioName = event.detail.beatmap.audioFilename
+        if(mainAudioName == null) {
+          let firstTimeSound = event.detail.beatmap.timeSounds.find((timeSound) => timeSound.startTime <= 0)
+          if(firstTimeSound != null)
+            mainAudioName = firstTimeSound.name
+        }
+        let startWhenLoaded = () => {
+          if(this.loadId == loadId)
+            this.startSong()
+        }
+        let mainAudio = mainAudioName != null ? this.hitSounds[mainAudioName] : null
+        if(mainAudio == null || mainAudio.state() == 'loaded') {
+          startWhenLoaded()
+        } else {
+          mainAudio.once('load', startWhenLoaded)
+          mainAudio.once('loaderror', startWhenLoaded)
+          this.startSongTimeout = setTimeout(startWhenLoaded, 15000)
+        }
       }
     },
     startSong() {
+      if(this.startSongTimeout != null) {
+        clearTimeout(this.startSongTimeout)
+        this.startSongTimeout = null
+      }
+      if(this.playing) return
       this.loading = false
       this.playing = true
       this.playStartTime = Date.now() + this.countdownTime

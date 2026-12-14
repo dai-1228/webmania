@@ -238,6 +238,7 @@ function beatmapParser() {
           numberNotes: beatmap.NUMBERNOTES[i],
           numberLongnotes: beatmap.NUMBERLONGNOTES[i],
           backgroundFilename: beatmap.BACKGROUND == '' ? 'BG.png' : beatmap.BACKGROUND,
+          audioFilename: beatmap.MUSIC,
           notes: beatmap.ACTUALNOTES[i],
           hitSoundsFilenames: [beatmap.MUSIC],
           timeSounds: [{ startTime: 0, name: beatmap.MUSIC}],

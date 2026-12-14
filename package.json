@@ -11,7 +11,7 @@
   "dependencies": {
     "core-js": "^3.6.5",
     "denque": "^1.5.0",
-    "fflate": "^0.6.7",
+    "fflate": "^0.8.4",
     "howler": "^2.2.1",
     "lz-string": "^1.4.4",
     "pixi.js": "^6.0.1",

@@ -1,3 +1,135 @@
+const sujakCircles = {
+  note4K: require('@/assets/skins/sujakCircles/4K.png'),
+  noteG4K: require('@/assets/skins/sujakCircles/G4K.png'),
+  note1: require('@/assets/skins/sujakCircles/mania-note1.png'),
+  note2: require('@/assets/skins/sujakCircles/mania-note2.png'),
+  noteS: require('@/assets/skins/sujakCircles/mania-noteS.png'),
+  receptor4K: require('@/assets/skins/sujakCircles/4KR.png'),
+  receptor7K: require('@/assets/skins/sujakCircles/7KR.png'),
+  lnCircleBody: require('@/assets/skins/sujakCircles/LNTail.png'),
+  lnCircleCap: require('@/assets/skins/sujakCircles/LNBody.png'),
+  ln4KBody: require('@/assets/skins/sujakCircles/holdbody.png'),
+  ln4KBodyCap: require('@/assets/skins/sujakCircles/holdcap4K.png'),
+  ln4KCap: require('@/assets/skins/sujakCircles/holdcap.png'),
+  ln7KBody: require('@/assets/skins/sujakCircles/holdbody7.png'),
+  ln7KBodyCap: require('@/assets/skins/sujakCircles/holdcap7K.png'),
+  lnFadeBody: require('@/assets/skins/sujakCircles/Fade.png'),
+  blank: require('@/assets/skins/blank.png'),
+}
+
+const sujakCirclesFill = (value, length) => Array.isArray(value)
+  ? value
+  : Array.from({ length }, () => value)
+
+const sujakCirclesMode = (notes, receptors, lnBody, lnCap) => ({
+  lightingImages: sujakCirclesFill(sujakCircles.blank, notes.length),
+  lnBodyImages: sujakCirclesFill(lnBody, notes.length),
+  lnCapImages: sujakCirclesFill(lnCap, notes.length),
+  noteImages: notes,
+  receptorDownImages: sujakCirclesFill(receptors, notes.length),
+  receptorImages: sujakCirclesFill(receptors, notes.length),
+})
+
+const sujakCirclesSkin = {
+  noteColored: false,
+  1: sujakCirclesMode(
+    [sujakCircles.note4K],
+    sujakCircles.receptor4K,
+    sujakCircles.lnCircleBody,
+    sujakCircles.lnCircleCap
+  ),
+  2: sujakCirclesMode(
+    [sujakCircles.note4K, sujakCircles.noteG4K],
+    sujakCircles.receptor4K,
+    sujakCircles.lnCircleBody,
+    sujakCircles.lnCircleCap
+  ),
+  3: sujakCirclesMode(
+    [sujakCircles.noteG4K, sujakCircles.note4K, sujakCircles.noteG4K],
+    sujakCircles.receptor4K,
+    sujakCircles.lnCircleBody,
+    sujakCircles.lnCircleCap
+  ),
+  4: sujakCirclesMode(
+    [sujakCircles.note4K, sujakCircles.noteG4K, sujakCircles.note4K, sujakCircles.noteG4K],
+    sujakCircles.receptor4K,
+    sujakCircles.ln4KBody,
+    sujakCircles.ln4KBodyCap
+  ),
+  5: sujakCirclesMode(
+    [sujakCircles.note1, sujakCircles.note2, sujakCircles.noteS, sujakCircles.note2, sujakCircles.note1],
+    sujakCircles.receptor7K,
+    sujakCircles.lnFadeBody,
+    sujakCircles.ln4KCap
+  ),
+  6: sujakCirclesMode(
+    [sujakCircles.note1, sujakCircles.note2, sujakCircles.note1, sujakCircles.note1, sujakCircles.note2, sujakCircles.note1],
+    sujakCircles.receptor7K,
+    sujakCircles.lnFadeBody,
+    sujakCircles.ln4KCap
+  ),
+  7: sujakCirclesMode(
+    [sujakCircles.note1, sujakCircles.note2, sujakCircles.note1, sujakCircles.noteS, sujakCircles.note1, sujakCircles.note2, sujakCircles.note1],
+    sujakCircles.receptor7K,
+    sujakCircles.ln7KBody,
+    sujakCircles.ln7KBodyCap
+  ),
+  8: sujakCirclesMode(
+    [sujakCircles.note1, sujakCircles.note2, sujakCircles.note1, sujakCircles.noteS, sujakCircles.note1, sujakCircles.note2, sujakCircles.note1, sujakCircles.noteS],
+    sujakCircles.receptor7K,
+    sujakCircles.lnFadeBody,
+    sujakCircles.ln4KCap
+  ),
+  9: sujakCirclesMode(
+    [sujakCircles.noteS, sujakCircles.note1, sujakCircles.note2, sujakCircles.note1, sujakCircles.noteS, sujakCircles.note1, sujakCircles.note2, sujakCircles.note1, sujakCircles.noteS],
+    sujakCircles.receptor7K,
+    sujakCircles.lnFadeBody,
+    sujakCircles.ln4KCap
+  ),
+  10: sujakCirclesMode(
+    [sujakCircles.note1, sujakCircles.note2, sujakCircles.note1, sujakCircles.noteS, sujakCircles.note1, sujakCircles.note1, sujakCircles.noteS, sujakCircles.note1, sujakCircles.note2, sujakCircles.note1],
+    sujakCircles.receptor7K,
+    sujakCircles.lnFadeBody,
+    sujakCircles.ln4KCap
+  ),
+  'bmsleft': sujakCirclesMode(
+    [sujakCircles.noteS, sujakCircles.note1, sujakCircles.note2, sujakCircles.note1, sujakCircles.note2, sujakCircles.note1, sujakCircles.note2, sujakCircles.note1],
+    sujakCircles.receptor7K,
+    sujakCircles.lnFadeBody,
+    sujakCircles.ln4KCap
+  ),
+  'bmsright': sujakCirclesMode(
+    [sujakCircles.note1, sujakCircles.note2, sujakCircles.note1, sujakCircles.note2, sujakCircles.note1, sujakCircles.note2, sujakCircles.note1, sujakCircles.noteS],
+    sujakCircles.receptor7K,
+    sujakCircles.lnFadeBody,
+    sujakCircles.ln4KCap
+  ),
+  comboImages: [
+    require('@/assets/skins/0.png'),
+    require('@/assets/skins/1.png'),
+    require('@/assets/skins/2.png'),
+    require('@/assets/skins/3.png'),
+    require('@/assets/skins/4.png'),
+    require('@/assets/skins/5.png'),
+    require('@/assets/skins/6.png'),
+    require('@/assets/skins/7.png'),
+    require('@/assets/skins/8.png'),
+    require('@/assets/skins/9.png'),
+  ],
+  effectImages: [
+    sujakCircles.blank,
+  ],
+  hintImage: sujakCircles.blank,
+  judgementImages: [
+    require('@/assets/skins/judgement-rainbow.png'),
+    require('@/assets/skins/judgement-300.png'),
+    require('@/assets/skins/judgement-200.png'),
+    require('@/assets/skins/judgement-100.png'),
+    require('@/assets/skins/judgement-50.png'),
+    require('@/assets/skins/judgement-miss.png'),
+  ],
+}
+
 export default {
   achievements: [
     'foolmoon',
@@ -2014,6 +2146,7 @@ export default {
         require('@/assets/skins/arrows/judgement-miss.png'),
       ],
     },
+    sujakCircles: sujakCirclesSkin,
     diamonds: {
       noteColored: false,
       1: {
