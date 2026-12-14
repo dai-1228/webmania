@@ -290,8 +290,9 @@ function beatmapParser() {
     objectLines.forEach(parseNote);
     beatmap.notes.sort(function (a, b) { return (a.startTime > b.startTime ? 1 : -1); });
 
-    if(beatmap.AudioFilename != 'virtual') {
-      beatmap.timeSounds.push({ startTime: Number(beatmap.AudioLeadIn), name: beatmap.AudioFilename })
+    var audioLeadIn = Math.max(0, Number(beatmap.AudioLeadIn) || 0);
+    if(beatmap.AudioFilename != null && beatmap.AudioFilename != 'virtual') {
+      beatmap.timeSounds.push({ startTime: 0, name: beatmap.AudioFilename })
       beatmap.hitSounds[beatmap.AudioFilename] = true
     }
     beatmap.timeSounds.sort(function (a, b) { return (a.startTime > b.startTime ? 1 : -1); });
@@ -307,11 +308,12 @@ function beatmapParser() {
       numberNotes: beatmap.nbNotes,
       numberLongnotes: beatmap.nbLns,
       backgroundFilename: beatmap.bgFilename,
-      audioFilename: beatmap.AudioFilename == 'virtual' ? null : beatmap.AudioFilename,
+      audioFilename: beatmap.AudioFilename == null || beatmap.AudioFilename == 'virtual' ? null : beatmap.AudioFilename,
+      audioLeadIn: audioLeadIn,
       notes: beatmap.notes,
       hitSoundsFilenames: Object.keys(beatmap.hitSounds),
       timeSounds: beatmap.timeSounds,
-      offset: 70,
+      offset: 0,
     };
   };
 

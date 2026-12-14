@@ -65,6 +65,7 @@ export default {
       songRate: 1,
       hitSounds: {},
       timeSounds: [],
+      mainTimeSound: null,
       startSongTimeout: null,
       loadId: 0,
       backgroundImage: null,
@@ -75,14 +76,14 @@ export default {
       context: null,
       loading: false,
       pauseStartTime: null,
-      pauseStopTime: null,
+      pauseStopTime: -Infinity,
       paused: false,
-      countdownStartTime: 0,
+      countdownStartTime: -Infinity,
       playStartTime: 0,
       playing: false,
       skinData: null,
       webmaniaBackgroundImage: null,
-      lastOffsetChangeTime: 0,
+      lastOffsetChangeTime: -Infinity,
       /* Settings */
       offsetChangeTime: 3000,
       countdownTime: 2000,
@@ -100,7 +101,7 @@ export default {
       keysDown: null,
       lastOffsets: new Queue(),
       lastFps: new Queue(),
-      lastHitTime: 0,
+      lastHitTime: -Infinity,
       lastJudgement: null,
       onGoingEffects: new Queue(),
       /* Pattern variables*/
@@ -168,6 +169,9 @@ export default {
     ...mapActions([
       'changeGeneralParameter'
     ]),
+    getNow() {
+      return typeof performance !== 'undefined' ? performance.now() : Date.now()
+    },
     hasKey(keyCode) {
       for(let i = 0; i < this.keyBindings[this.keyMode].length; i++) {
         if(keyCode == this.keyBindings[this.keyMode][i].code) {
@@ -194,7 +198,7 @@ export default {
              this.resetTimeSounds()
             }
           }
-          this.lastOffsetChangeTime = Date.now()
+          this.lastOffsetChangeTime = this.getNow()
         }
         if (event.code == this.keyBindings['decrementAudioOffset'].code) {
           if(this.audioOffset - (event.shiftKey ? 1 : 5) >= -1500) {
@@ -203,15 +207,15 @@ export default {
               this.resetTimeSounds()
             }
           }
-          this.lastOffsetChangeTime = Date.now()
+          this.lastOffsetChangeTime = this.getNow()
         }
         /*if (event.code == 'KeyG') {
           for(let timeSound of this.timeSounds) {
             console.log(timeSound.howl.seek())
-            console.log((Date.now() - this.playStartTime - timeSound.startTime - this.audioOffset) / 1000 / this.songRate)
+            console.log((this.getNow() - this.playStartTime - timeSound.startTime - this.audioOffset) / 1000 / this.songRate)
           }
         }*/
-        let now = Date.now()
+        let now = this.getNow()
         let id = this.hasKey(event.code)
         let maxTimingWindow = this.getTimingWindow(5)
         if(id != null) {
@@ -245,7 +249,7 @@ export default {
     },
     processKeyUp(event) {
       let id = this.hasKey(event.code)
-      let now = Date.now()
+      let now = this.getNow()
       let earlyTimingWindow = this.getTimingWindow(5)
       if (id != null) {
         this.keysDown[id] = false
@@ -277,7 +281,7 @@ export default {
       }
     },
     processKeyTap(column, offset, judgement) {
-      let now = Date.now()
+      let now = this.getNow()
       let maxOffset = this.getTimingWindow(4)
       this.combo += 1
       this.lastOffsets.push({ offset: offset < 0 ? Math.max(offset, -maxOffset) : Math.min(offset, maxOffset), startTime: now})
@@ -288,14 +292,15 @@ export default {
     },
     playPause() {
       if(!this.playing) return
+      let now = this.getNow()
       if(this.paused) { // play
-        this.playStartTime = this.playStartTime + Date.now() - this.pauseStartTime + this.countdownTime
-        this.pauseStopTime = Date.now()
-        this.countdownStartTime = Date.now()
+        this.playStartTime = this.playStartTime + now - this.pauseStartTime + this.countdownTime
+        this.pauseStopTime = now
+        this.countdownStartTime = now
         this.paused = false
       } else { // pause
-        this.pauseStartTime = Date.now() - this.pauseStopTime < this.countdownTime ? Date.now() + this.countdownTime - (Date.now() - this.pauseStopTime) : Date.now()
-        this.countdownStartTime = 0
+        this.pauseStartTime = now - this.pauseStopTime < this.countdownTime ? now + this.countdownTime - (now - this.pauseStopTime) : now
+        this.countdownStartTime = -Infinity
         this.paused = true
         this.resetTimeSounds()
       }
@@ -304,8 +309,10 @@ export default {
       for(let timeSound of this.timeSounds) {
         if(timeSound.start) {
           timeSound.start = false
-          if(this.hitSounds[timeSound.name] == null) continue
-          this.hitSounds[timeSound.name].stop(timeSound.id)
+          if(this.hitSounds[timeSound.name] != null) {
+            this.hitSounds[timeSound.name].stop(timeSound.id)
+          }
+          timeSound.id = null
         }
       }
     },
@@ -341,10 +348,12 @@ export default {
       this.gameLoopInterval = setInterval(this.updateCanvas, 1000.0 / this.fps)
     },
     updateCanvas() {
-      if(this.playing && !this.paused)
-        this.checkMisses()
-      if(this.playing && !this.paused)
+      let now = this.getNow()
+      if(this.playing && !this.paused) {
         this.checkTimeSounds()
+        this.syncAudioClock()
+        this.checkMisses()
+      }
       this.clear()
       if(this.showBackground)
         this.drawBackground()
@@ -384,7 +393,7 @@ export default {
         this.drawJudgements()
       if(this.showOffset)
         this.drawOffset()
-      if(Date.now() - this.countdownTime - 200 < this.countdownStartTime)
+      if(now >= this.countdownStartTime && now - this.countdownTime - 200 < this.countdownStartTime)
         this.drawCountdown()
       if(this.paused)
         this.drawPaused()
@@ -397,12 +406,14 @@ export default {
       }
       if(this.showFps)
         this.drawFps()
-      if(Date.now() - this.lastOffsetChangeTime < this.offsetChangeTime)
+      if(now - this.lastOffsetChangeTime < this.offsetChangeTime)
         this.drawOffsetChange()
     },
     checkTimeSounds() {
+      let now = this.getNow()
+      let elapsedMs = now - this.playStartTime
       for(let timeSound of this.timeSounds) {
-        if(timeSound.start || Date.now() - this.playStartTime < (timeSound.startTime + this.audioOffset) / this.songRate) continue
+        if(timeSound.start || elapsedMs < (timeSound.startTime + this.audioOffset) / this.songRate) continue
         let hitSound = this.hitSounds[timeSound.name]
         if(hitSound == null) {
           timeSound.start = true
@@ -411,12 +422,33 @@ export default {
         // A sound may still be loading when its first playback time arrives.
         // Keep it pending instead of permanently skipping it.
         if(hitSound.state() != 'loaded') continue
+        let seekSeconds = Math.max(0, (elapsedMs * this.songRate - timeSound.startTime - this.audioOffset) / 1000)
         timeSound.start = true
-        if((Date.now() - this.playStartTime - timeSound.startTime - this.audioOffset) / 1000 * this.songRate >= hitSound.duration()) continue
-        hitSound.once('play', () => {
-          hitSound.seek((Date.now() - this.playStartTime - timeSound.startTime - this.audioOffset) / 1000 * this.songRate , timeSound.id)
-        })
+        if(seekSeconds >= hitSound.duration()) continue
         timeSound.id = hitSound.play()
+        if(timeSound.id != null) {
+          let seekThreshold = timeSound === this.mainTimeSound ? 0.025 : 0.005
+          if(seekSeconds > seekThreshold) {
+            hitSound.seek(seekSeconds, timeSound.id)
+          }
+        }
+      }
+    },
+    syncAudioClock() {
+      if(this.mainTimeSound == null || !this.mainTimeSound.start || this.mainTimeSound.id == null) return
+      let mainSound = this.hitSounds[this.mainTimeSound.name]
+      if(mainSound == null || !mainSound.playing(this.mainTimeSound.id)) return
+      if(mainSound._webAudio && Howler.ctx && Howler.ctx.state !== 'running') return
+      let audioPosSec = mainSound.seek(this.mainTimeSound.id)
+      if(typeof audioPosSec !== 'number' || isNaN(audioPosSec) || audioPosSec < 0) return
+      let now = this.getNow()
+      let expectedElapsedMs = (this.mainTimeSound.startTime + this.audioOffset + audioPosSec * 1000) / this.songRate
+      let actualElapsedMs = now - this.playStartTime
+      let driftMs = actualElapsedMs - expectedElapsedMs
+      if(Math.abs(driftMs) > 15) {
+        this.playStartTime += driftMs
+      } else if(Math.abs(driftMs) > 1) {
+        this.playStartTime += driftMs * 0.25
       }
     },
     clear() {
@@ -523,7 +555,7 @@ export default {
     },
     drawSongMeter() {
       let margin = this.canvas.height * this.margin
-      let now = Date.now()
+      let now = this.getNow()
       let lineWidth = this.canvas.height * this.lineWidth
       let radius = this.canvas.height * this.songMeterSize / 2
       let timeElapsed = this.paused ? this.pauseStartTime - this.playStartTime : now - this.playStartTime
@@ -549,7 +581,7 @@ export default {
 
     },
     drawCountdown() {
-      let now = Date.now()
+      let now = this.getNow()
       this.context.font = (this.canvas.height * this.textSize).toFixed(0) + 'px Arial'
       this.context.fillStyle = 'white'
       this.context.textBaseline = 'middle'
@@ -626,7 +658,7 @@ export default {
       this.context.fillText(this.combo.toFixed(0), this.canvas.width / 2, this.canvas.height - this.canvas.height * this.comboPosition)
     },
     drawJudgement() {
-      let difference = Date.now() - this.lastHitTime
+      let difference = this.getNow() - this.lastHitTime
       if(difference < this.judgementTime) {
         let judgementImage = this.skinData.judgementImages[this.lastJudgement]
         let judgementHeight = Math.max(this.canvas.height * this.judgementSize * (1 + this.judgementBounce) - difference / this.judgementEffectTime * (this.canvas.height * this.judgementSize * (1 + this.judgementBounce) - this.canvas.height * this.judgementSize), this.canvas.height * this.judgementSize)
@@ -640,7 +672,7 @@ export default {
       }
     },
     drawEffects() {
-      let now = Date.now()
+      let now = this.getNow()
       this.context.globalCompositeOperation = 'screen'
       this.removeOldEffects()
       for(let i = 0; i < this.onGoingEffects.length; i++) {
@@ -694,7 +726,7 @@ export default {
       }
     },
     drawNotes() {
-      let now = Date.now()
+      let now = this.getNow()
       let playableHeight = this.canvas.height - (this.hitPosition * this.canvas.height)
       let screenTime = this.scrollSpeed //miliseconds that will appear on screen
       let noteWidth = this.columnSize * this.canvas.width
@@ -787,7 +819,7 @@ export default {
     },
     drawFps() {
       let margin = this.canvas.height * this.margin
-      this.lastFps.push(Date.now())
+      this.lastFps.push(this.getNow())
       if(this.lastFps.length == 1) {
         return
       }
@@ -801,7 +833,7 @@ export default {
       }
     },
     drawOffset() {
-      let now = Date.now()
+      let now = this.getNow()
       while(this.lastOffsets.peekFront() != null && now - this.lastOffsets.peekFront().startTime >= this.offsetChangeTime) {
         this.lastOffsets.shift()
       }
@@ -906,13 +938,13 @@ export default {
     removeOldEffects() {
       let queue = this.onGoingEffects
       let screenTime = this.effectTime
-      let now = Date.now()
+      let now = this.getNow()
       while(queue.peekFront() != null && now - queue.peekFront().startTime >= screenTime) {
         queue.shift()
       }
     },
     addNotes() {
-      let now = Date.now()
+      let now = this.getNow()
       let init = this.lastNoteAddedTime
       let offset = now - this.lastNoteAddedTime + 30000
       if(offset > 30000) {
@@ -958,7 +990,7 @@ export default {
       return null
     },
     checkMisses() {
-      let now = Date.now()
+      let now = this.getNow()
       let lateTimingWindow = this.getTimingWindow(4)
       for(let queue of this.notes) {
         let processed = false
@@ -1108,8 +1140,8 @@ export default {
       }
       for(let note of event.detail.beatmap.notes) {
         this.notes[note.key].push({
-          startTime: (note.startTime + event.detail.beatmap.offset) / this.songRate ,
-          endTime: (note.endTime + event.detail.beatmap.offset) / this.songRate ,
+          startTime: (note.startTime + (event.detail.beatmap.offset || 0)) / this.songRate ,
+          endTime: (note.endTime + (event.detail.beatmap.offset || 0)) / this.songRate ,
           hitSound: note.hitSound,
           objectName: note.objectName,
           timing: note.timing,
@@ -1151,9 +1183,11 @@ export default {
           hitSound.seek(0)
         }
         for(let timeSound of this.timeSounds) {
-          if(timeSound.start) {
-            timeSound.start = false
-          }
+          timeSound.start = false
+          timeSound.id = null
+        }
+        if(Howler.usingWebAudio && Howler.ctx && Howler.ctx.state === 'suspended') {
+          Howler.ctx.resume().catch(() => {})
         }
         this.startSong()
       } else {
@@ -1163,6 +1197,7 @@ export default {
         }
         this.hitSounds = {}
         this.timeSounds = []
+        this.mainTimeSound = null
 
         // Only load sounds used by the selected difficulty. A large archive
         // can contain sounds for every difficulty, and waiting for all of
@@ -1188,7 +1223,7 @@ export default {
           if(format == null) {
             let extension = hitSound[0].match(/\.([a-zA-Z0-9]+)$/)
             if(extension != null)
-              format = extension[1]
+              format = extension[1].toLowerCase()
           }
           let howl = new Howl({
             src: [hitSound[1]],
@@ -1206,7 +1241,8 @@ export default {
           let localTimeSound = {
             start: false,
             startTime: timeSound.startTime,
-            name: timeSound.name
+            name: timeSound.name,
+            id: null,
           }
           this.timeSounds.push(localTimeSound)
         }
@@ -1214,29 +1250,52 @@ export default {
           if(scratchNotes.peekAt(i).hitSound != null && this.hitSounds[scratchNotes.peekAt(i).hitSound] != null)
             this.timeSounds.push({
               start: false,
-              startTime: scratchNotes.peekAt(i).startTime,
-              name: scratchNotes.peekAt(i).hitSound
+              startTime: scratchNotes.peekAt(i).startTime * this.songRate,
+              name: scratchNotes.peekAt(i).hitSound,
+              id: null,
             })
         }
         this.timeSounds.sort((a,b) => a.startTime - b.startTime)
 
         let mainAudioName = event.detail.beatmap.audioFilename
-        if(mainAudioName == null) {
-          let firstTimeSound = event.detail.beatmap.timeSounds.find((timeSound) => timeSound.startTime <= 0)
-          if(firstTimeSound != null)
-            mainAudioName = firstTimeSound.name
+        this.mainTimeSound = mainAudioName != null
+          ? (this.timeSounds.find((ts) => ts.name === mainAudioName && this.hitSounds[ts.name] != null) || null)
+          : null
+
+        let started = false
+        let startWhenReady = () => {
+          if(started || this.loadId != loadId) return
+          started = true
+          if(Howler.usingWebAudio && Howler.ctx && Howler.ctx.state === 'suspended') {
+            let resumed = false
+            let finish = () => {
+              if(!resumed && this.loadId == loadId) {
+                resumed = true
+                this.startSong()
+              }
+            }
+            Howler.ctx.resume().then(finish).catch(finish)
+            setTimeout(finish, 200)
+            return
+          }
+          this.startSong()
         }
-        let startWhenLoaded = () => {
-          if(this.loadId == loadId)
-            this.startSong()
-        }
-        let mainAudio = mainAudioName != null ? this.hitSounds[mainAudioName] : null
-        if(mainAudio == null || mainAudio.state() == 'loaded') {
-          startWhenLoaded()
+        let pendingSounds = Object.values(this.hitSounds).filter((howl) => howl != null && howl.state() === 'loading')
+        if(pendingSounds.length === 0) {
+          startWhenReady()
         } else {
-          mainAudio.once('load', startWhenLoaded)
-          mainAudio.once('loaderror', startWhenLoaded)
-          this.startSongTimeout = setTimeout(startWhenLoaded, 15000)
+          let remaining = pendingSounds.length
+          let onSoundDone = () => {
+            remaining--
+            if(remaining <= 0) {
+              startWhenReady()
+            }
+          }
+          for(let howl of pendingSounds) {
+            howl.once('load', onSoundDone)
+            howl.once('loaderror', onSoundDone)
+          }
+          this.startSongTimeout = setTimeout(startWhenReady, 15000)
         }
       }
     },
@@ -1246,11 +1305,13 @@ export default {
         this.startSongTimeout = null
       }
       if(this.playing) return
+      let now = this.getNow()
+      let leadInTime = Math.max(this.countdownTime, (this.difficulty && this.difficulty.beatmap && this.difficulty.beatmap.audioLeadIn) || 0)
       this.loading = false
       this.playing = true
-      this.playStartTime = Date.now() + this.countdownTime
+      this.playStartTime = now + leadInTime
       this.pauseStartTime = 0
-      this.countdownStartTime = Date.now()
+      this.countdownStartTime = now + (leadInTime - this.countdownTime)
     },
     loadSkin() {
       this.skinData = {}
@@ -1379,6 +1440,13 @@ export default {
     removeEventListener('keyup', this.processKeyUp)
 
     clearInterval(this.gameLoopInterval)
+    if(this.startSongTimeout != null) {
+      clearTimeout(this.startSongTimeout)
+      this.startSongTimeout = null
+    }
+    for(let hitSound of Object.values(this.hitSounds)) {
+      if(hitSound != null) hitSound.unload()
+    }
     //clearInterval(this.addNotesInterval)
   }
 }

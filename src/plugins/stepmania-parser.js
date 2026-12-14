@@ -66,7 +66,7 @@ function beatmapParser() {
   var processTimingPoints = function () {
     let currentBPM = beatmap.timingPointsLines[0].bpm
     let currentBeat = 0
-    let currentTime = - Number(beatmap.OFFSET) * 1000
+    let currentTime = - Number(beatmap.OFFSET || 0) * 1000
     for(let timing of beatmap.timingPointsLines) {
       let beat = timing.beat
       let time = currentTime + (beat - currentBeat) * 60000 / currentBPM
@@ -154,10 +154,10 @@ function beatmapParser() {
         }
     }
 
-    for(let bpm of beatmap.BPMS) {
+    for(let bpm of (beatmap.BPMS || [])) {
       beatmap.timingPointsLines.push({ beat: Number(bpm[0]), bpm: Number(bpm[1])})
     }
-    for(let stop of beatmap.STOPS) {
+    for(let stop of (beatmap.STOPS || [])) {
       beatmap.timingPointsLines.push({ beat: Number(stop[0]), time: Number(stop[1]) * 1000})
     }
     
