@@ -39,6 +39,11 @@ import { mapActions, mapGetters } from 'vuex';
 import info from '../models/info';
 import Queue from 'denque';
 import { Howl, Howler } from 'howler';
+import {
+  loadImportedSkinRuntime,
+  getLoadedImportedSkin,
+  releaseLoadedImportedSkin,
+} from '../plugins/skin-store';
 
 export default {
   name: 'GameField',
@@ -96,6 +101,7 @@ export default {
       playStartTime: 0,
       playing: false,
       skinData: null,
+      skinLoadToken: 0,
       webmaniaBackgroundImage: null,
       lastOffsetChangeTime: -Infinity,
       /* Settings */
@@ -431,6 +437,7 @@ export default {
       this.clear()
       if(this.showBackground)
         this.drawBackground()
+      this.drawStage()
       if(this.upScroll) {
         this.context.save()
         this.context.translate(this.canvas.width / 2, this.canvas.height / 2);
@@ -691,23 +698,123 @@ export default {
       this.context.textAlign = 'center'
       this.context.fillText(this.$t('general.pick'), this.canvas.width / 2, this.canvas.height / 2)
     },
+    drawStage() {
+      if(!this.skinData || !this.skinData.imported) return
+      let laneWidth = this.canvas.width * this.columnSize
+      let playfieldWidth = laneWidth * this.keyMode
+      let playfieldLeft = (this.canvas.width - playfieldWidth) / 2
+      let playfieldRight = playfieldLeft + playfieldWidth
+
+      let leftImage = this.skinData.stageLeftImage
+      if(leftImage && leftImage.width > 0 && leftImage.height > 0 && playfieldLeft > 0) {
+        let height = this.canvas.height
+        let width = height * leftImage.width / leftImage.height
+        if(width > playfieldLeft) {
+          width = playfieldLeft
+          height = width * leftImage.height / leftImage.width
+        }
+        this.context.drawImage(leftImage, playfieldLeft - width, this.canvas.height - height, width, height)
+      }
+
+      let rightImage = this.skinData.stageRightImage
+      if(rightImage && rightImage.width > 0 && rightImage.height > 0 && this.canvas.width - playfieldRight > 0) {
+        let sideSpace = this.canvas.width - playfieldRight
+        let height = this.canvas.height
+        let width = height * rightImage.width / rightImage.height
+        if(width > sideSpace) {
+          width = sideSpace
+          height = width * rightImage.height / rightImage.width
+        }
+        this.context.drawImage(rightImage, playfieldRight, this.canvas.height - height, width, height)
+      }
+
+      let bottomImage = this.skinData.stageBottomImage
+      if(bottomImage && bottomImage.width > 0 && bottomImage.height > 0) {
+        let width = playfieldWidth * 0.625
+        let height = width * bottomImage.height / bottomImage.width
+        let maxHeight = this.canvas.height * 0.75
+        if(height > maxHeight) {
+          height = maxHeight
+          width = height * bottomImage.width / bottomImage.height
+        }
+        this.context.drawImage(bottomImage, this.canvas.width / 2 - width / 2, this.canvas.height - height, width, height)
+      }
+    },
     drawHint() {
       let hintImage = this.skinData.hintImage
-      this.context.drawImage(
-          hintImage,
-          (this.canvas.width - (this.canvas.width * this.columnSize * this.keyMode)) / 2 ,
-          this.canvas.height - (this.hitPosition * this.canvas.height) - (hintImage.height / 2),
-          this.canvas.width * this.columnSize * this.keyMode,
-          hintImage.height)
+      if(!hintImage || !hintImage.width || !hintImage.height) return
+      let laneWidth = this.canvas.width * this.columnSize * this.keyMode
+      let hintX = (this.canvas.width - laneWidth) / 2
+      let hitLineY = this.canvas.height - (this.hitPosition * this.canvas.height)
+      if(this.skinData.hintAspect) {
+        let hintHeight = laneWidth * hintImage.height / hintImage.width
+        this.context.drawImage(hintImage, hintX, hitLineY - (hintHeight / 2), laneWidth, hintHeight)
+      } else {
+        this.context.drawImage(
+            hintImage,
+            hintX,
+            hitLineY - (hintImage.height / 2),
+            laneWidth,
+            hintImage.height)
+      }
     },
     drawLighting() {
+      let now = this.getNow()
+      let laneWidth = this.columnSize * this.canvas.width
+      let playfieldLeft = (this.canvas.width - (laneWidth * this.keyMode)) / 2
+      let hitLineY = this.canvas.height - (this.hitPosition * this.canvas.height)
       for(let i = 0; i < this.keyBindings[this.keyMode].length ; i++) {
-        if (this.keysDown[i]) {
+        if (!this.keysDown[i]) continue
+        if(this.skinData.imported) {
+          let stageLightImage = this.skinData.stageLightImage
+          if(stageLightImage && stageLightImage.width > 0 && stageLightImage.height > 0) {
+            let stageWidth = laneWidth
+            let stageHeight = stageWidth * stageLightImage.height / stageLightImage.width
+            let maxHeight = this.canvas.height * 1.25
+            if(stageHeight > maxHeight) {
+              stageHeight = maxHeight
+              stageWidth = stageHeight * stageLightImage.width / stageLightImage.height
+            }
+            let centerX = playfieldLeft + laneWidth * i + laneWidth / 2
+            this.context.drawImage(stageLightImage, centerX - stageWidth / 2, hitLineY - stageHeight / 2, stageWidth, stageHeight)
+          }
+          let activeNote = this.notes && this.notes[i] ? this.getFirstActiveNote(this.notes[i]) : null
+          let isLong = activeNote != null && activeNote.objectName == 'longnote' && activeNote.pressed
+          let lightingSpec = isLong ? this.skinData.lightingL : this.skinData.lightingN
+          if(lightingSpec && lightingSpec.disabled) continue
+          let lightingImage = null
+          let lightingWidth = laneWidth
+          if(lightingSpec && lightingSpec.frames && lightingSpec.frames.length > 0) {
+            let fps = lightingSpec.fps > 0 ? lightingSpec.fps : 48
+            let frameIndex = Math.floor((now / 1000) * fps) % lightingSpec.frames.length
+            lightingImage = lightingSpec.frames[frameIndex]
+            let requestedWidth = lightingSpec.widths ? lightingSpec.widths[i] : null
+            if(requestedWidth > 0) {
+              let columnWidth = lightingSpec.columnWidths ? lightingSpec.columnWidths[i] : null
+              if(columnWidth > 0) {
+                let ratio = requestedWidth / columnWidth
+                lightingWidth = laneWidth * Math.max(0.05, Math.min(4, ratio))
+              }
+            }
+          } else if(this.skinData.lightingImages) {
+            lightingImage = this.skinData.lightingImages[i]
+          }
+          if(!lightingImage || !lightingImage.width || !lightingImage.height) continue
+          let lightingHeight = lightingWidth * lightingImage.height / lightingImage.width
+          let lightingX = playfieldLeft + laneWidth * i + (laneWidth - lightingWidth) / 2
+          this.context.drawImage(
+            lightingImage,
+            lightingX,
+            hitLineY - (lightingHeight / 2),
+            lightingWidth,
+            lightingHeight)
+        } else {
           let lightingImage = this.skinData.noteColored ? this.skinData.lightingImage : this.skinData.lightingImages[i]
-          let lightingWidth = this.columnSize * this.canvas.width
+          if(!lightingImage || !lightingImage.width || !lightingImage.height) continue
+          let lightingWidth = laneWidth
           let lightingHeight = lightingWidth * lightingImage.height / lightingImage.width
           this.context.drawImage(lightingImage,
-          ((this.canvas.width - (lightingWidth * this.keyMode)) / 2) + (lightingWidth * i),
+          playfieldLeft + (lightingWidth * i),
           this.canvas.height - lightingHeight - (this.hitPosition * this.canvas.height),
           lightingWidth,
           lightingHeight)
@@ -716,29 +823,60 @@ export default {
     },
     drawCombo() {
       if(this.combo == 0) return
-      /*let comboString = this.combo.toString()
-      let comboHeight = this.comboSize * this.canvas.height
-      for(let i = 0; i < comboString.length; i++) {
-        let comboImage = this.skinData.comboImages[comboString[i]]
-        let comboWidth = comboHeight * comboImage.width / comboImage.height
-        this.context.drawImage(
-          comboImage,
-          (this.canvas.width / 2) - (comboWidth * comboString.length / 2) + (comboWidth * i),
-          this.canvas.height - (this.comboPosition * this.canvas.height) - (comboHeight / 2),
-          comboWidth,
-          comboHeight)
-      }*/
-
+      if(this.skinData.comboUseImages && this.skinData.comboGlyphs) {
+        this.drawComboImages()
+        return
+      }
       this.context.font = (this.canvas.height * this.comboSize).toFixed(0) + 'px Arial'
       this.context.fillStyle = 'white'
       this.context.textBaseline = 'middle'
       this.context.textAlign = 'center'
       this.context.fillText(this.combo.toFixed(0), this.canvas.width / 2, this.canvas.height - this.canvas.height * this.comboPosition)
     },
+    drawComboImages() {
+      let comboString = this.combo.toFixed(0)
+      let glyphs = this.skinData.comboGlyphs
+      let commonHeight = this.skinData.comboCommonHeight > 0 ? this.skinData.comboCommonHeight : 1
+      let targetHeight = this.canvas.height * this.comboSize
+      let scale = targetHeight / commonHeight
+      if(!(scale > 0)) return
+      let overlap = (Number(this.skinData.comboOverlap) || 0) * scale
+      let layout = []
+      let totalWidth = 0
+      for(let i = 0; i < comboString.length; i++) {
+        let digit = parseInt(comboString[i], 10)
+        let glyph = glyphs[digit]
+        if(!glyph || !glyph.image || !glyph.crop || !glyph.crop.w || !glyph.crop.h) return
+        let width = glyph.crop.w * scale
+        let height = glyph.crop.h * scale
+        layout.push({ glyph, width, height })
+        totalWidth += width
+      }
+      totalWidth -= overlap * (layout.length - 1)
+      let centerX = this.canvas.width / 2
+      let centerY = this.canvas.height - (this.comboPosition * this.canvas.height)
+      let x = centerX - totalWidth / 2
+      for(let i = 0; i < layout.length; i++) {
+        let item = layout[i]
+        let crop = item.glyph.crop
+        this.context.drawImage(
+          item.glyph.image,
+          crop.x,
+          crop.y,
+          crop.w,
+          crop.h,
+          x,
+          centerY - item.height / 2,
+          item.width,
+          item.height)
+        x += item.width - overlap
+      }
+    },
     drawJudgement() {
       let difference = this.getNow() - this.lastHitTime
       if(difference < this.judgementTime) {
         let judgementImage = this.skinData.judgementImages[this.lastJudgement]
+        if(!judgementImage || !judgementImage.width || !judgementImage.height) return
         let judgementHeight = Math.max(this.canvas.height * this.judgementSize * (1 + this.judgementBounce) - difference / this.judgementEffectTime * (this.canvas.height * this.judgementSize * (1 + this.judgementBounce) - this.canvas.height * this.judgementSize), this.canvas.height * this.judgementSize)
         let judgementWidth = judgementHeight * judgementImage.width / judgementImage.height
         this.context.drawImage(
@@ -819,6 +957,13 @@ export default {
             if(note.objectName == 'longnote') {
               let lnBodyImage = this.skinData.noteColored ? this.skinData.lnBodyImage : this.skinData.lnBodyImages[column]
               let lnCapImage = this.skinData.noteColored ? this.skinData.lnCapImage : this.skinData.lnCapImages[column]
+              let lnHeadImage = noteImage
+              if(!this.skinData.noteColored) {
+                if(this.skinData.lnHeadImages && this.skinData.lnHeadImages[column])
+                  lnHeadImage = this.skinData.lnHeadImages[column]
+                if(this.skinData.lnTailImages && this.skinData.lnTailImages[column])
+                  lnCapImage = this.skinData.lnTailImages[column]
+              }
               let capDifference = this.paused ? this.playStartTime + this.visualOffset + note.endTime - this.pauseStartTime : this.playStartTime + this.visualOffset + note.endTime - now
               let capHeight = noteWidth * lnCapImage.height / lnCapImage.width
               let pressedBodyHeight = capDifference * playableHeight / screenTime
@@ -852,8 +997,8 @@ export default {
                 this.helperContext.rotate(this.skinData.rotate[this.keyMode][column])
               this.helperContext.translate(-noteStartX - noteWidth / 2, -noteStartY - noteHeight / 2);
               
-              this.helperContext.drawImage( // longnote bottom
-                noteImage,
+              this.helperContext.drawImage( // longnote head
+                lnHeadImage,
                 noteStartX,
                 noteStartY,
                 noteWidth,
@@ -1002,6 +1147,7 @@ export default {
       let startHeight = (this.canvas.height / 2) - (3 * judgementHeight)
       for(let i = 0; i < 6; i++) {
         let judgementImage = this.skinData.judgementImages[i]
+        if(!judgementImage || !judgementImage.width || !judgementImage.height) continue
         let judgementWidth = judgementHeight * judgementImage.width / judgementImage.height
         this.context.drawImage( //regular note
               judgementImage,
@@ -1403,32 +1549,99 @@ export default {
       this.countdownStartTime = now + (leadInTime - this.countdownTime)
     },
     loadSkin() {
+      const requestedSkin = this.skin
+      const token = ++this.skinLoadToken
+
+      if(Object.prototype.hasOwnProperty.call(info.skins, requestedSkin)) {
+        releaseLoadedImportedSkin()
+        this.loadBuiltInSkin(requestedSkin)
+        return
+      }
+
+      // Keep a usable built-in fallback while the imported skin loads.
+      this.loadBuiltInSkin('arrows')
+
+      const cachedRuntime = getLoadedImportedSkin(requestedSkin)
+      if(cachedRuntime) {
+        this.applyImportedSkin(cachedRuntime)
+        return
+      }
+
+      loadImportedSkinRuntime(requestedSkin).then((runtime) => {
+        if(token !== this.skinLoadToken || requestedSkin !== this.skin) return
+        if(!runtime) return
+        this.applyImportedSkin(runtime)
+      }).catch(() => {})
+    },
+    getBuiltInModeData(skinId, skinmode) {
+      const skin = info.skins[skinId] || info.skins.arrows
+      const direct = skin[skinmode]
+      if(direct) return direct
+
+      const count = typeof skinmode === 'number' && Number.isFinite(skinmode) && skinmode > 0
+        ? Math.floor(skinmode)
+        : Math.max(1, this.keyMode || 4)
+      let base = null
+      for(const candidate of [10, 7, 4, 1]) {
+        if(skin[candidate]) {
+          base = skin[candidate]
+          break
+        }
+      }
+      if(!base) {
+        base = Object.values(skin).find((value) => value && Array.isArray(value.noteImages))
+      }
+      if(!base) {
+        base = {
+          lightingImages: [],
+          lnBodyImages: [],
+          lnCapImages: [],
+          noteImages: [],
+          receptorDownImages: [],
+          receptorImages: [],
+        }
+      }
+      const fill = (array) => {
+        if(!Array.isArray(array) || array.length === 0) return []
+        return Array.from({ length: count }, (_, index) => array[index % array.length])
+      }
+      return {
+        lightingImages: fill(base.lightingImages),
+        lnBodyImages: fill(base.lnBodyImages),
+        lnCapImages: fill(base.lnCapImages),
+        noteImages: fill(base.noteImages),
+        receptorDownImages: fill(base.receptorDownImages),
+        receptorImages: fill(base.receptorImages),
+      }
+    },
+    loadBuiltInSkin(skinId) {
+      const skin = info.skins[skinId] || info.skins.arrows
       this.skinData = {}
 
-      if(info.skins[this.skin].noteColored) {
+      if(skin.noteColored) {
         this.skinData.noteColored = true
-        
+
         this.skinData.lightingImage = new Image()
-        this.skinData.lightingImage.src = info.skins[this.skin].lightingImage
+        this.skinData.lightingImage.src = skin.lightingImage
 
         this.skinData.receptorImage = new Image()
-        this.skinData.receptorImage.src = info.skins[this.skin].receptorImage
+        this.skinData.receptorImage.src = skin.receptorImage
 
         this.skinData.receptorDownImage = new Image()
-        this.skinData.receptorDownImage.src = info.skins[this.skin].receptorDownImage
+        this.skinData.receptorDownImage.src = skin.receptorDownImage
 
         this.skinData.lnBodyImage = new Image()
-        this.skinData.lnBodyImage.src = info.skins[this.skin].lnBodyImage
+        this.skinData.lnBodyImage.src = skin.lnBodyImage
 
         this.skinData.lnCapImage = new Image()
-        this.skinData.lnCapImage.src = info.skins[this.skin].lnCapImage
+        this.skinData.lnCapImage.src = skin.lnCapImage
 
         this.skinData.noteImages = {}
 
-        if(info.skins[this.skin].rotate) {
-          this.skinData.rotate = info.skins[this.skin].rotate
+        if(skin.rotate) {
+          this.skinData.rotate = skin.rotate
         }
-        let infoImages = Object.entries(info.skins[this.skin].noteImages)
+        let infoImages = Object.entries(skin.noteImages)
         for(let i = 0; i < infoImages.length; i++) {
           this.skinData.noteImages[infoImages[i][0]] = new Image()
           this.skinData.noteImages[infoImages[i][0]].src = infoImages[i][1]
@@ -1462,54 +1675,181 @@ export default {
             }
           }
         }
-        this.skinData.lightingImages = Array.from({length: info.skins[this.skin][skinmode].lightingImages.length}, () => new Image())
+        const modeData = this.getBuiltInModeData(skinId, skinmode)
+
+        this.skinData.lightingImages = Array.from({length: modeData.lightingImages.length}, () => new Image())
         for(let i = 0; i < this.skinData.lightingImages.length; i++) {
-          this.skinData.lightingImages[i].src = info.skins[this.skin][skinmode].lightingImages[i]
+          this.skinData.lightingImages[i].src = modeData.lightingImages[i]
         }
 
-        this.skinData.receptorImages = Array.from({length: info.skins[this.skin][skinmode].receptorImages.length}, () => new Image())
+        this.skinData.receptorImages = Array.from({length: modeData.receptorImages.length}, () => new Image())
         for(let i = 0; i < this.skinData.receptorImages.length; i++) {
-          this.skinData.receptorImages[i].src = info.skins[this.skin][skinmode].receptorImages[i]
+          this.skinData.receptorImages[i].src = modeData.receptorImages[i]
         }
 
-        this.skinData.receptorDownImages = Array.from({length: info.skins[this.skin][skinmode].receptorDownImages.length}, () => new Image())
+        this.skinData.receptorDownImages = Array.from({length: modeData.receptorDownImages.length}, () => new Image())
         for(let i = 0; i < this.skinData.receptorDownImages.length; i++) {
-          this.skinData.receptorDownImages[i].src = info.skins[this.skin][skinmode].receptorDownImages[i]
+          this.skinData.receptorDownImages[i].src = modeData.receptorDownImages[i]
         }
 
-        this.skinData.lnBodyImages = Array.from({length: info.skins[this.skin][skinmode].lnBodyImages.length}, () => new Image())
+        this.skinData.lnBodyImages = Array.from({length: modeData.lnBodyImages.length}, () => new Image())
         for(let i = 0; i < this.skinData.lnBodyImages.length; i++) {
-          this.skinData.lnBodyImages[i].src = info.skins[this.skin][skinmode].lnBodyImages[i]
+          this.skinData.lnBodyImages[i].src = modeData.lnBodyImages[i]
         }
 
-        this.skinData.lnCapImages = Array.from({length: info.skins[this.skin][skinmode].lnCapImages.length}, () => new Image())
+        this.skinData.lnCapImages = Array.from({length: modeData.lnCapImages.length}, () => new Image())
         for(let i = 0; i < this.skinData.lnCapImages.length; i++) {
-          this.skinData.lnCapImages[i].src = info.skins[this.skin][skinmode].lnCapImages[i]
+          this.skinData.lnCapImages[i].src = modeData.lnCapImages[i]
         }
 
-        this.skinData.noteImages = Array.from({length: info.skins[this.skin][skinmode].noteImages.length}, () => new Image())
+        this.skinData.noteImages = Array.from({length: modeData.noteImages.length}, () => new Image())
         for(let i = 0; i < this.skinData.noteImages.length; i++) {
-          this.skinData.noteImages[i].src = info.skins[this.skin][skinmode].noteImages[i]
+          this.skinData.noteImages[i].src = modeData.noteImages[i]
         }
       }
-
-      /*this.skinData.comboImages = Array.from({length: info.skins[this.skin].comboImages.length}, () => new Image())
-      for(let i = 0; i < this.skinData.comboImages.length; i++) {
-        this.skinData.comboImages[i].src = info.skins[this.skin].comboImages[i]
-      }*/
 
       this.skinData.hintImage = new Image()
-      this.skinData.hintImage.src = info.skins[this.skin].hintImage
+      this.skinData.hintImage.src = skin.hintImage
 
-      this.skinData.judgementImages = Array.from({length: info.skins[this.skin].judgementImages.length}, () => new Image())
+      this.skinData.judgementImages = Array.from({length: skin.judgementImages.length}, () => new Image())
       for(let i = 0; i < this.skinData.judgementImages.length; i++) {
-        this.skinData.judgementImages[i].src = info.skins[this.skin].judgementImages[i]
+        this.skinData.judgementImages[i].src = skin.judgementImages[i]
       }
 
-      this.skinData.effectImages = Array.from({length: info.skins[this.skin].effectImages.length}, () => new Image())
+      this.skinData.effectImages = Array.from({length: skin.effectImages.length}, () => new Image())
       for(let i = 0; i < this.skinData.effectImages.length; i++) {
-        this.skinData.effectImages[i].src = info.skins[this.skin].effectImages[i]
+        this.skinData.effectImages[i].src = skin.effectImages[i]
       }
+    },
+    applyImportedSkin(runtime) {
+      if(!runtime || !runtime.manifest || !this.skinData) return
+      const manifest = runtime.manifest
+      const assets = runtime.assets || {}
+      const mode = manifest.modes && manifest.modes[this.keyMode]
+      const modeAssets = mode && mode.assets ? mode.assets : {}
+      const modeConfig = mode && mode.config ? mode.config : {}
+      const skinData = this.skinData
+
+      const imageFor = (assetId) => {
+        if(!assetId) return null
+        const image = assets[assetId]
+        if(!image || typeof image !== 'object') return null
+        const width = image.naturalWidth || image.width || 0
+        const height = image.naturalHeight || image.height || 0
+        return width > 0 && height > 0 ? image : null
+      }
+      const fallbackAt = (array, index) => {
+        if(!Array.isArray(array) || array.length === 0) return null
+        return array[index] || array[index % array.length] || array[array.length - 1] || null
+      }
+
+      const baseNoteImages = Array.isArray(skinData.noteImages) ? skinData.noteImages.slice() : []
+      const baseLnBodies = Array.isArray(skinData.lnBodyImages) ? skinData.lnBodyImages.slice() : []
+      const baseLnCaps = Array.isArray(skinData.lnCapImages) ? skinData.lnCapImages.slice() : []
+      const baseReceptors = Array.isArray(skinData.receptorImages) ? skinData.receptorImages.slice() : []
+      const baseReceptorDowns = Array.isArray(skinData.receptorDownImages) ? skinData.receptorDownImages.slice() : []
+
+      const importedNotes = Array.isArray(modeAssets.notes) ? modeAssets.notes : []
+      const importedHeads = Array.isArray(modeAssets.noteHeads) ? modeAssets.noteHeads : []
+      const importedBodies = Array.isArray(modeAssets.lnBodies) ? modeAssets.lnBodies : []
+      const importedTails = Array.isArray(modeAssets.lnTails) ? modeAssets.lnTails : []
+      const importedReceptors = Array.isArray(modeAssets.receptors) ? modeAssets.receptors : []
+      const importedReceptorsDown = Array.isArray(modeAssets.receptorDowns) ? modeAssets.receptorDowns : []
+
+      const columns = Math.max(1, this.keyMode)
+      const noteImages = []
+      const lnHeadImages = []
+      const lnTailImages = []
+      const lnBodyImages = []
+      const receptorImages = []
+      const receptorDownImages = []
+      for(let i = 0; i < columns; i++) {
+        const importedNote = imageFor(importedNotes[i])
+        const importedHead = imageFor(importedHeads[i])
+        const importedBody = imageFor(importedBodies[i])
+        const importedTail = imageFor(importedTails[i])
+        const importedReceptor = imageFor(importedReceptors[i])
+        const importedReceptorDown = imageFor(importedReceptorsDown[i])
+        const baseNote = fallbackAt(baseNoteImages, i)
+        const baseBody = fallbackAt(baseLnBodies, i)
+        const baseCap = fallbackAt(baseLnCaps, i)
+        const baseReceptor = fallbackAt(baseReceptors, i)
+        const baseReceptorDown = fallbackAt(baseReceptorDowns, i)
+
+        const note = importedNote || baseNote
+        const head = importedHead || importedNote || baseNote
+        const tail = importedTail || importedHead || importedNote || baseCap || baseNote
+        const body = importedBody || baseBody || note
+        const receptor = importedReceptor || baseReceptor
+        const receptorDown = importedReceptorDown || baseReceptorDown || receptor
+
+        noteImages.push(note)
+        lnHeadImages.push(head)
+        lnTailImages.push(tail)
+        lnBodyImages.push(body)
+        receptorImages.push(receptor)
+        receptorDownImages.push(receptorDown)
+      }
+      skinData.noteImages = noteImages
+      skinData.lnHeadImages = lnHeadImages
+      skinData.lnTailImages = lnTailImages
+      skinData.lnBodyImages = lnBodyImages
+      skinData.lnCapImages = lnTailImages
+      skinData.receptorImages = receptorImages
+      skinData.receptorDownImages = receptorDownImages
+
+      const buildLighting = (type) => {
+        const spec = modeAssets[type] || {}
+        const frames = Array.isArray(spec.frames)
+          ? spec.frames.map(imageFor).filter(Boolean)
+          : []
+        const fps = Number(modeConfig.lightFramePerSecond)
+        return {
+          frames,
+          disabled: !!spec.disabled,
+          widths: Array.isArray(spec.widths) ? spec.widths : [],
+          columnWidths: Array.isArray(modeConfig.columnWidths) ? modeConfig.columnWidths : [],
+          fps: Number.isFinite(fps) && fps > 0 ? fps : 48,
+        }
+      }
+      skinData.lightingN = buildLighting('lightingN')
+      skinData.lightingL = buildLighting('lightingL')
+
+      skinData.stageLeftImage = imageFor(modeAssets.stageLeft)
+      skinData.stageRightImage = imageFor(modeAssets.stageRight)
+      skinData.stageBottomImage = imageFor(modeAssets.stageBottom)
+      skinData.stageLightImage = imageFor(modeAssets.stageLight)
+      const importedHint = imageFor(modeAssets.stageHint)
+      if(importedHint) {
+        skinData.hintImage = importedHint
+        skinData.hintAspect = true
+      }
+
+      const judgementLabels = ['300g', '300', '200', '100', '50', '0']
+      const baseJudgements = Array.isArray(skinData.judgementImages) ? skinData.judgementImages.slice() : []
+      const judgementImages = baseJudgements.slice(0, 6)
+      while(judgementImages.length < 6) judgementImages.push(baseJudgements[0])
+      for(let i = 0; i < judgementLabels.length; i++) {
+        const label = judgementLabels[i]
+        const importedJudgement = imageFor(manifest.judgements && manifest.judgements[label])
+        if(importedJudgement) judgementImages[i] = importedJudgement
+      }
+      skinData.judgementImages = judgementImages
+
+      if(Array.isArray(runtime.comboGlyphs) && runtime.comboGlyphs.length === 10) {
+        skinData.comboUseImages = true
+        skinData.comboGlyphs = runtime.comboGlyphs
+        skinData.comboCommonHeight = runtime.comboCommonHeight || 0
+        skinData.comboOverlap = Number(manifest.combo && manifest.combo.overlap) || 0
+      } else {
+        skinData.comboUseImages = false
+        skinData.comboGlyphs = null
+        skinData.comboCommonHeight = 0
+        skinData.comboOverlap = 0
+      }
+
+      skinData.imported = true
+      skinData.importedSkinId = manifest.id
     },
     loadKeyMode() {
       this.keysDown = []
@@ -1525,6 +1865,8 @@ export default {
     },
   },
   destroyed () {
+    this.skinLoadToken++
+    releaseLoadedImportedSkin()
     removeEventListener('keydown', this.processKeyDown)
     removeEventListener('keyup', this.processKeyUp)
 

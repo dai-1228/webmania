@@ -57,7 +57,12 @@
       "skin": "Skin",
       "time": "Tempo",
       "timing": "Barra de precisão",
-      "upscroll": "Rolar para cima"
+      "upscroll": "Rolar para cima",
+      "importSkin": "Importar .osk",
+      "importingSkin": "A importar...",
+      "deleteSkin": "Apagar skin importada",
+      "deleteSkinConfirm": "Apagar a skin importada \"{name}\"?",
+      "importedTag": "[osu!]"
     },
     "keybinds": {
       "newkeybind": "Nova tecla",
@@ -79,7 +84,7 @@
     "noscratch": "Sem Scratch",
     "mirror": "Espelho",
     "random": "Aleatório",
-    "timingwindows":"OD (Janela para acertar)",
+    "timingwindows": "OD (Janela para acertar)",
     "length": "Duração",
     "notes": "Notas",
     "longnotes": "Notas compridas",
@@ -95,7 +100,10 @@
     "nobackground": "Não foi possível ler a imagem de fundo.",
     "corruptosz": "Não foi possível ler o ficheiro .osz.",
     "picksong": "Arrasta os ficheiros/pasta da música de Osu!, O2jam, BMS ou Stepmania aqui.",
-    "warning": "Aviso: Arrasta uma música de cada vez."
+    "warning": "Aviso: Arrasta uma música de cada vez.",
+    "invalidosk": "Não foi possível ler a skin .osk.",
+    "invalidskin": "Este ficheiro não é uma skin válida do osu!.",
+    "skinimportfailed": "Não foi possível importar a skin."
   },
   "skins": {
     "arrows": "Setas",
@@ -112,6 +120,6 @@
     "madeby": "Feito por ",
     "version": "Versão ",
     "discord": "Discord",
-    "donate": "Doar"  
+    "donate": "Doar"
   }
 }

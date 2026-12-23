@@ -51,6 +51,7 @@
 
 <script>
 import FileParser from '../plugins/file-parser'
+import { importOsuSkinFile } from '../plugins/skin-store'
 export default {
   name: 'Upload',
   data() {
@@ -87,6 +88,13 @@ export default {
   },
   methods: {
     async onDrop(e) {
+      const droppedFiles = e.dataTransfer && e.dataTransfer.files
+        ? Array.from(e.dataTransfer.files)
+        : []
+      if (droppedFiles.length === 1 && droppedFiles[0].name.toLowerCase().endsWith('.osk')) {
+        await this.onDropOsk(droppedFiles[0])
+        return
+      }
       this.loading = true
       try {
         let files = []
@@ -102,6 +110,28 @@ export default {
         }
       } catch(err) {
         this.errorCode = err
+        this.error = true
+      } finally {
+        this.loading = false
+      }
+    },
+    async onDropOsk(file) {
+      this.loading = true
+      this.error = false
+      try {
+        const manifest = await importOsuSkinFile(file)
+        if (this.$store) {
+          this.$store.dispatch('changeSkinParameterWithEvent', { id: 'skin', value: manifest.id })
+        }
+      } catch (err) {
+        const code = err && err.code
+        if (code === 'invalidskin') {
+          this.errorCode = 'invalidskin'
+        } else if (code === 'invalidosk' || code === 'corruptosk') {
+          this.errorCode = 'invalidosk'
+        } else {
+          this.errorCode = 'skinimportfailed'
+        }
         this.error = true
       } finally {
         this.loading = false

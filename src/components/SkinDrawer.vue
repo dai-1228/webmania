@@ -2,12 +2,55 @@
   <v-list class="overflow-y-auto" style="width: 400px; height: 100%;">
     <v-row class="my-0 mx-4">
       <v-select
-        :items="skins"
+        :items="skinItems"
         item-text="label"
         item-value="value"
         v-model="computedSkin"
         :label="$t('options.skin.skin')"
       ></v-select>
+    </v-row>
+    <v-row class="my-0 mx-4">
+      <div class="d-flex flex-wrap align-center">
+        <v-btn
+          color="blue darken-1"
+          :loading="importing"
+          :disabled="deleting"
+          @click="$refs.skinFileInput.click()"
+          class="mr-2 mb-1"
+        >
+          <v-icon left>mdi-upload</v-icon>
+          <span class="mr-2">{{ importing ? $t('options.skin.importingSkin') : $t('options.skin.importSkin') }}</span>
+        </v-btn>
+        <v-btn
+          v-if="selectedImportedSkin"
+          color="red darken-1"
+          :loading="deleting"
+          :disabled="importing"
+          @click="onDeleteImportedSkin"
+          class="mb-1"
+        >
+          <v-icon left>mdi-delete</v-icon>
+          <span class="mr-2">{{ $t('options.skin.deleteSkin') }}</span>
+        </v-btn>
+        <input
+          ref="skinFileInput"
+          type="file"
+          accept=".osk"
+          style="display: none"
+          @change="onSkinFileChange"
+        >
+      </div>
+    </v-row>
+    <v-row v-if="importError" class="my-0 mx-4">
+      <v-alert
+        type="error"
+        dense
+        dismissible
+        :value="!!importError"
+        class="ma-0"
+        style="width: 100%"
+        @input="onDismissError"
+      >{{ errorMessage }}</v-alert>
     </v-row>
     <v-row class="my-0 mx-4">
       <v-select
@@ -123,6 +166,12 @@
 <script>
 import { mapActions, mapGetters } from 'vuex'
 import info from '../models/info'
+import {
+  initSkinLibrary,
+  importOsuSkinFile,
+  deleteImportedSkin,
+  getSkinLibraryState,
+} from '../plugins/skin-store'
 
 export default {
   name: 'SkinDrawer',
@@ -143,7 +192,9 @@ export default {
           label: this.$t('options.skin.bmsright'),
         },
       ],
-      skins: Object.keys(info.skins).map((skin) => { return { value: skin, label: this.$t('skins.' + skin) } }),
+      importing: false,
+      deleting: false,
+      importError: null,
       items: [
         { id: 'options.skin.upscroll', toggle: 'upScroll' },
         { id: 'options.skin.hint', toggle: 'showHint' },
@@ -162,6 +213,11 @@ export default {
         { id: 'options.skin.fps', toggle: 'showFps', size: 'fpsSize' },
       ]
     };
+  },
+  created() {
+    initSkinLibrary()
+      .then(() => this.ensureValidSelectedSkin())
+      .catch(() => {})
   },
   mounted() {
     document.getElementById('canvasWrapper').style.width = 'calc(100% - 400px)'
@@ -210,6 +266,30 @@ export default {
       'songMeterSize',
       'upScroll',
     ]),
+    importedSkins() {
+      return getSkinLibraryState().importedSkins
+    },
+    skinItems() {
+      const builtInSkins = Object.keys(info.skins).map((skin) => {
+        return { value: skin, label: this.$t('skins.' + skin) }
+      })
+      const importedSkins = this.importedSkins.map((skin) => {
+        const author = skin.author ? ' — ' + skin.author : ''
+        return {
+          value: skin.id,
+          label: this.$t('options.skin.importedTag') + ' ' + skin.name + author,
+        }
+      })
+      return builtInSkins.concat(importedSkins)
+    },
+    selectedImportedSkin() {
+      return this.importedSkins.find((skin) => skin.id === this.skin) || null
+    },
+    errorMessage() {
+      if (!this.importError) return ''
+      const key = 'upload.' + this.importError
+      return this.$te(key) ? this.$t(key) : this.$t('upload.skinimportfailed')
+    },
     computedSkin: {
       get () {
         return this.skin
@@ -241,6 +321,58 @@ export default {
     },
     onResetSkin() {
       this.resetSkin()
+    },
+    ensureValidSelectedSkin() {
+      const library = getSkinLibraryState()
+      if (!library.ready) return
+      if (Object.prototype.hasOwnProperty.call(info.skins, this.skin)) return
+      if (library.importedSkins.some((skin) => skin.id === this.skin)) return
+      this.changeSkinParameterWithEvent({ id: 'skin', value: 'arrowsColor' })
+    },
+    async onSkinFileChange(event) {
+      const files = event.target.files
+      const file = files && files[0]
+      event.target.value = ''
+      if (!file) return
+      this.importing = true
+      this.importError = null
+      try {
+        const manifest = await importOsuSkinFile(file)
+        this.changeSkinParameterWithEvent({ id: 'skin', value: manifest.id })
+      } catch (err) {
+        const code = err && err.code
+        if (code === 'invalidskin') {
+          this.importError = 'invalidskin'
+        } else if (code === 'invalidosk' || code === 'corruptosk') {
+          this.importError = 'invalidosk'
+        } else {
+          this.importError = 'skinimportfailed'
+        }
+      } finally {
+        this.importing = false
+      }
+    },
+    async onDeleteImportedSkin() {
+      const target = this.selectedImportedSkin
+      if (!target) return
+      const message = this.$t('options.skin.deleteSkinConfirm', { name: target.name })
+      if (!window.confirm(message)) return
+      this.deleting = true
+      this.importError = null
+      try {
+        await deleteImportedSkin(target.id)
+        if (this.skin === target.id) {
+          this.changeSkinParameterWithEvent({ id: 'skin', value: 'arrowsColor' })
+        }
+      } catch (err) {
+        void err
+        this.importError = 'skinimportfailed'
+      } finally {
+        this.deleting = false
+      }
+    },
+    onDismissError() {
+      this.importError = null
     },
   }
 }

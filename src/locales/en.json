@@ -57,7 +57,12 @@
       "skin": "Skin",
       "time": "Time",
       "timing": "Timing bar",
-      "upscroll": "Upscroll"
+      "upscroll": "Upscroll",
+      "importSkin": "Import .osk",
+      "importingSkin": "Importing...",
+      "deleteSkin": "Delete imported skin",
+      "deleteSkinConfirm": "Delete imported skin \"{name}\"?",
+      "importedTag": "[osu!]"
     },
     "keybinds": {
       "newkeybind": "New keybind",
@@ -79,7 +84,7 @@
     "noscratch": "No scratch",
     "mirror": "Mirror",
     "random": "Random",
-    "timingwindows":"OD (Timing Windows)",
+    "timingwindows": "OD (Timing Windows)",
     "length": "Length",
     "notes": "Notes",
     "longnotes": "Longnotes",
@@ -95,7 +100,10 @@
     "nobackground": "Could not read background image file.",
     "corruptosz": "Could not read the .osz file.",
     "picksong": "Drop your osu!, o2jam, bms or stepmania song folder/files here.",
-    "warning": "Warning: Upload one song at a time."
+    "warning": "Warning: Upload one song at a time.",
+    "invalidosk": "Could not read the .osk skin.",
+    "invalidskin": "This file is not a valid osu! skin.",
+    "skinimportfailed": "Could not import the skin."
   },
   "skins": {
     "arrows": "Arrows",
