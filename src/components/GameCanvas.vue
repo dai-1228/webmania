@@ -824,11 +824,32 @@ export default {
     },
     drawBackground() {
       this.context.globalAlpha = this.backgroundOpacity;
-      this.context.drawImage(this.backgroundImage ? this.backgroundImage : this.webmaniaBackgroundImage,
-        0,
-        0,
-        this.canvas.width,
-        this.canvas.height)
+      const background = this.backgroundImage ? this.backgroundImage : this.webmaniaBackgroundImage
+      if(background && (background.naturalWidth || background.width) > 0 && (background.naturalHeight || background.height) > 0) {
+        const imageWidth = background.naturalWidth || background.width
+        const imageHeight = background.naturalHeight || background.height
+        const canvasWidth = this.canvas.width
+        const canvasHeight = this.canvas.height
+        const imageAspect = imageWidth / imageHeight
+        const canvasAspect = canvasWidth / canvasHeight
+        let drawWidth
+        let drawHeight
+        let drawX
+        let drawY
+        // Cover the canvas while preserving the image's aspect ratio.
+        if(canvasAspect > imageAspect) {
+          drawWidth = canvasWidth
+          drawHeight = drawWidth / imageAspect
+          drawX = 0
+          drawY = (canvasHeight - drawHeight) / 2
+        } else {
+          drawHeight = canvasHeight
+          drawWidth = drawHeight * imageAspect
+          drawX = (canvasWidth - drawWidth) / 2
+          drawY = 0
+        }
+        this.context.drawImage(background, drawX, drawY, drawWidth, drawHeight)
+      }
       this.context.globalAlpha = 1.0;
 
       const importedLayout = this.getImportedConfig() ? this.getPlayfieldLayout() : null
