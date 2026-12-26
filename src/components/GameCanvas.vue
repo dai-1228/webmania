@@ -102,6 +102,10 @@ export default {
       playing: false,
       skinData: null,
       skinLoadToken: 0,
+      importedBaseControls: null,
+      importedBaseSkinId: null,
+      lightStates: [],
+      inFlippedCanvas: false,
       webmaniaBackgroundImage: null,
       lastOffsetChangeTime: -Infinity,
       /* Settings */
@@ -205,6 +209,23 @@ export default {
       }
       return null
     },
+    setColumnKeyState(id, down) {
+      const now = this.getNow()
+      if(!Array.isArray(this.lightStates)) this.lightStates = []
+      let state = this.lightStates[id]
+      if(!state) {
+        state = { down: false, pressTime: now, releaseTime: null }
+        this.lightStates[id] = state
+      }
+      if(state.down === down) return
+      state.down = down
+      if(down) {
+        state.pressTime = now
+        state.releaseTime = null
+      } else {
+        state.releaseTime = now
+      }
+    },
     processKeyDown(event) {
       if(!event.repeat) {
         let isTextInput = event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA' || event.target.isContentEditable)
@@ -249,32 +270,11 @@ export default {
         }*/
         let now = this.getNow()
         let id = this.hasKey(event.code)
-        let maxTimingWindow = this.getTimingWindow(5)
         if(id != null) {
           this.keysDown[id] = true
+          this.setColumnKeyState(id, true)
           if(this.playing && !this.paused) {
-            let note = this.getFirstActiveNote(this.notes[id])
-            if(note == null || note.pressed) return
-            let offset = now - this.playStartTime - note.startTime
-            if(Math.abs(offset) <= maxTimingWindow) {
-              if(note.objectName == 'note')
-                this.notes[id].shift()
-              this.lastHitTime = now
-              this.lastJudgement = this.getJudgement(offset)
-              if(this.lastJudgement == 5) {
-                if(note.objectName == 'longnote')
-                  note.missed = true
-                this.breakCombo()
-                this.lastOffsets.push({ offset: -this.getTimingWindow(4), startTime: now })
-              } else {
-                if(note.objectName == 'longnote')
-                  note.pressed = true
-                if(note.hitSound != null && this.hitSounds[note.hitSound] != null) {
-                  this.hitSounds[note.hitSound].play()
-                }
-                this.processKeyTap(id, offset, this.lastJudgement)
-              }
-            } 
+            this.handleColumnPress(id, now)
           }
         }
       }
@@ -282,45 +282,221 @@ export default {
     processKeyUp(event) {
       let id = this.hasKey(event.code)
       let now = this.getNow()
-      let earlyTimingWindow = this.getTimingWindow(5)
       if (id != null) {
         this.keysDown[id] = false
+        this.setColumnKeyState(id, false)
         if(this.playing && !this.paused) {
-          let note = this.getFirstActiveNote(this.notes[id])
-          if(note != null && note.objectName == 'longnote') {
-            let offset = now - this.playStartTime - note.endTime
-            if(note.pressed && offset < -earlyTimingWindow) {  // Released longnote too soon
-              note.missed = true
-              note.pressed = false
-              this.lastHitTime = now
-              this.lastJudgement = 5
-              this.breakCombo()
-              this.lastOffsets.push({ offset: -this.getTimingWindow(4), startTime: now })
+          this.handleColumnRelease(id, now)
+        }
+      }
+    },
+    handleColumnPress(column, now) {
+      const queue = this.notes && this.notes[column]
+      if(!queue || queue.length === 0) return
+      const nowRelative = now - this.playStartTime
+      const active = []
+      for(let i = 0; i < queue.length; i++) {
+        const note = queue.peekAt(i)
+        if(note && !note.completed) active.push(note)
+      }
+      for(let i = 0; i < active.length; i++) {
+        const note = active[i]
+        if(!note || note.completed) continue
+        let nextStart = Infinity
+        for(let j = i + 1; j < active.length; j++) {
+          if(active[j] && !active[j].completed) {
+            nextStart = active[j].startTime
+            break
+          }
+        }
+        // Ordered hit policy: the next object locks the previous one out once it has started.
+        if(!(nowRelative < nextStart)) continue
+        if(note.objectName === 'longnote') {
+          this.handleHoldPress(column, note, nowRelative, now)
+        } else {
+          this.handleNotePress(column, note, nowRelative, now)
+        }
+      }
+      this.cleanupColumnQueue(column)
+    },
+    handleNotePress(column, note, nowRelative, now) {
+      const offset = nowRelative - note.startTime
+      const judgement = this.getJudgement(offset)
+      if(judgement == null) return
+      note.completed = true
+      this.recordBasicJudgement(column, judgement, offset, now, { effect: judgement !== 5 })
+      if(judgement !== 5) {
+        if(note.hitSound != null && this.hitSounds[note.hitSound] != null) {
+          this.hitSounds[note.hitSound].play()
+        }
+        this.applyNoteLock(column, note.startTime, now)
+      }
+    },
+    handleHoldPress(column, note, nowRelative, now) {
+      const mehWindow = this.getTimingWindow(4)
+      const tailOffsetRaw = nowRelative - note.endTime
+      // Matches DrawableHoldNote.OnPressed's late-start guard.
+      if(tailOffsetRaw > 0 && tailOffsetRaw > mehWindow) return
+      const headOffset = nowRelative - note.startTime
+      if(headOffset < -this.getTimingWindow(5)) return
+      note.holding = true
+      note.pressed = true
+      if(!note.headJudged) {
+        const judgement = this.getJudgement(headOffset)
+        if(judgement != null) {
+          note.headJudged = true
+          note.headJudgement = judgement
+          if(judgement === 5) {
+            note.headMissed = true
+            note.missed = true
+          }
+          this.recordBasicJudgement(column, judgement, headOffset, now, { effect: judgement !== 5 })
+          if(judgement !== 5) {
+            if(note.hitSound != null && this.hitSounds[note.hitSound] != null) {
+              this.hitSounds[note.hitSound].play()
             }
-            else if(note.pressed && Math.abs(offset) < earlyTimingWindow) { // Released in time
-              this.notes[id].shift()
-              this.lastHitTime = now
-              this.lastJudgement = this.getJudgement(offset)
-              if(this.lastJudgement == 5) {
-                this.breakCombo()
-                this.lastOffsets.push({ offset: -this.getTimingWindow(4), startTime: now })
-              } else {
-                this.processKeyTap(id, offset, this.lastJudgement)
-              }
-            }
+            this.applyNoteLock(column, note.startTime, now)
           }
         }
       }
     },
-    processKeyTap(column, offset, judgement) {
-      let now = this.getNow()
-      let maxOffset = this.getTimingWindow(4)
+    handleColumnRelease(column, now) {
+      const queue = this.notes && this.notes[column]
+      if(!queue) return
+      const nowRelative = now - this.playStartTime
+      let note = null
+      for(let i = 0; i < queue.length; i++) {
+        const candidate = queue.peekAt(i)
+        if(candidate && !candidate.completed && candidate.objectName === 'longnote' && candidate.holding) {
+          note = candidate
+          break
+        }
+      }
+      if(!note) return
+      if(note.tailJudged) {
+        note.holding = false
+        note.pressed = false
+        return
+      }
+      const tailOffset = (nowRelative - note.endTime) / 1.5
+      const judgement = this.getJudgement(tailOffset)
+      if(judgement == null) {
+        // Released outside the tail release window: break the body, but leave the tail to auto-miss later.
+        this.judgeHoldBody(note, false)
+        note.holding = false
+        note.pressed = false
+        return
+      }
+      let result = judgement
+      const headHit = note.headJudged && note.headJudgement !== 5
+      if(result <= 3 && (!headHit || note.bodyBroken)) {
+        result = 4
+      }
+      note.tailJudged = true
+      note.tailJudgement = result
+      if(result === 5) {
+        note.tailMissed = true
+        note.missed = true
+      }
+      this.recordBasicJudgement(column, result, tailOffset, now, { effect: result !== 5 })
+      this.judgeHoldBody(note, result !== 5)
+      if(result !== 5) this.applyNoteLock(column, note.endTime, now)
+      this.completeHoldNote(column, note)
+    },
+    judgeHoldBody(note, tailHit) {
+      if(note.bodyJudged) return
+      note.bodyJudged = true
+      if(tailHit) {
+        note.bodyBroken = false
+      } else {
+        note.bodyBroken = true
+        this.combo = 0
+      }
+    },
+    completeHoldNote(column, note) {
+      note.holding = false
+      note.pressed = false
+      note.completed = true
+      this.cleanupColumnQueue(column)
+    },
+    cleanupColumnQueue(column) {
+      const queue = this.notes && this.notes[column]
+      if(!queue) return
+      while(queue.length > 0) {
+        const front = queue.peekFront()
+        if(!front || front.completed) queue.shift()
+        else break
+      }
+    },
+    applyNoteLock(column, targetTime, now) {
+      const queue = this.notes && this.notes[column]
+      if(!queue) return
+      const active = []
+      for(let i = 0; i < queue.length; i++) {
+        const note = queue.peekAt(i)
+        if(note && !note.completed) active.push(note)
+      }
+      const missOffset = -this.getTimingWindow(4)
+      for(const note of active) {
+        if(!note || note.completed) continue
+        const endTime = note.objectName === 'longnote' ? note.endTime : note.startTime
+        if(endTime >= targetTime) break
+        if(note.objectName === 'longnote') {
+          if(!note.headJudged) {
+            note.headJudged = true
+            note.headJudgement = 5
+            note.headMissed = true
+            note.missed = true
+            this.recordBasicJudgement(column, 5, missOffset, now, { effect: false, pushOffset: false })
+          }
+          if(!note.tailJudged) {
+            note.tailJudged = true
+            note.tailJudgement = 5
+            note.tailMissed = true
+            note.missed = true
+            this.recordBasicJudgement(column, 5, missOffset, now, { effect: false, pushOffset: false })
+          }
+          this.judgeHoldBody(note, false)
+          note.holding = false
+          note.pressed = false
+          note.completed = true
+        } else {
+          note.completed = true
+          this.recordBasicJudgement(column, 5, missOffset, now, { effect: false, pushOffset: false })
+        }
+      }
+      this.cleanupColumnQueue(column)
+    },
+    recordBasicJudgement(column, judgement, offset, now, options = {}) {
+      const maxOffset = this.getTimingWindow(4)
+      if(judgement === 5) {
+        this.combo = 0
+        this.judgements[5] += 1
+        this.totalAccuracy += this.getAccuracy(0)
+        this.lastHitTime = now
+        this.lastJudgement = 5
+        if(options.pushOffset !== false) {
+          this.lastOffsets.push({ offset: -maxOffset, startTime: now })
+        }
+        return
+      }
       this.combo += 1
-      this.lastOffsets.push({ offset: offset < 0 ? Math.max(offset, -maxOffset) : Math.min(offset, maxOffset), startTime: now})
-      this.onGoingEffects.push({ id: column, startTime: now })
       this.judgements[judgement] += 1
       this.accuracy += this.getAccuracy(judgement)
       this.totalAccuracy += this.getAccuracy(0)
+      this.lastHitTime = now
+      this.lastJudgement = judgement
+      this.lastOffsets.push({
+        offset: offset < 0 ? Math.max(offset, -maxOffset) : Math.min(offset, maxOffset),
+        startTime: now,
+      })
+      if(options.effect !== false) {
+        this.onGoingEffects.push({ id: column, startTime: now })
+      }
+    },
+    processKeyTap(column, offset, judgement) {
+      const now = this.getNow()
+      this.recordBasicJudgement(column, judgement, offset, now, { effect: judgement !== 5 })
     },
     playPause() {
       if(!this.playing) return
@@ -415,13 +591,18 @@ export default {
 
       this.canvas = document.getElementById('gameCanvas')
       this.context = this.canvas.getContext('2d')
-      this.canvas.width = window.screen.width
-      this.canvas.height = window.screen.height
+      this.resizeCanvas()
 
       this.helperCanvas = document.createElement("canvas")
       this.helperContext = this.helperCanvas.getContext('2d')
       this.helperCanvas.width = this.canvas.width
       this.helperCanvas.height = this.canvas.height
+      this._onWindowResize = () => this.resizeCanvas()
+      window.addEventListener('resize', this._onWindowResize)
+      if(typeof ResizeObserver !== 'undefined' && this.canvas.parentElement) {
+        this._resizeObserver = new ResizeObserver(() => this.resizeCanvas())
+        this._resizeObserver.observe(this.canvas.parentElement)
+      }
       
       //this.addNotes()
       //this.addNotesInterval = setInterval(() => this.addNotes(), 1000.0)
@@ -437,29 +618,38 @@ export default {
       this.clear()
       if(this.showBackground)
         this.drawBackground()
-      this.drawStage()
+      this.drawStage(false)
+      const importedConfig = this.getImportedConfig()
+      const receptorsUnderNotes = !!(this.skinData && this.skinData.imported && importedConfig && importedConfig.keysUnderNotes)
       if(this.upScroll) {
         this.context.save()
         this.context.translate(this.canvas.width / 2, this.canvas.height / 2);
         this.context.scale(1, -1)
         this.context.translate(-this.canvas.width / 2, -this.canvas.height / 2);
+        this.inFlippedCanvas = true
       }
       if(this.showHint)
         this.drawHint()
       if(this.showLighting)
         this.drawLighting()
+      if(this.showReceptors && receptorsUnderNotes)
+        this.drawReceptors()
       if(this.playing)
         this.drawNotes()
       if(this.showLaneCoverTop)
         this.drawLaneCoverTop()
       if(this.showLaneCoverBottom)
         this.drawLaneCoverBottom()
-      if(this.showReceptors)
+      if(this.showReceptors && !receptorsUnderNotes)
         this.drawReceptors()
       if(this.showEffects)
         this.drawEffects()
-      if(this.upScroll)
+      if(this.upScroll) {
         this.context.restore()
+        this.inFlippedCanvas = false
+      }
+      if(this.skinData && this.skinData.imported)
+        this.drawStageForeground()
       if(this.showCombo)
         this.drawCombo()
       if(this.showJudgement)
@@ -536,6 +726,26 @@ export default {
         this.playStartTime += driftMs * 0.25
       }
     },
+    resizeCanvas() {
+      if(!this.canvas) return
+      const wrapper = this.canvas.parentElement || document.getElementById('canvasWrapper')
+      const rect = wrapper && typeof wrapper.getBoundingClientRect === 'function'
+        ? wrapper.getBoundingClientRect()
+        : null
+      const cssWidth = Math.max(1, Math.round(rect && rect.width > 0 ? rect.width : (window.innerWidth || 800)))
+      const cssHeight = Math.max(1, Math.round(rect && rect.height > 0 ? rect.height : (window.innerHeight || 600)))
+      const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1))
+      const width = Math.max(1, Math.round(cssWidth * dpr))
+      const height = Math.max(1, Math.round(cssHeight * dpr))
+      if(this.canvas.width !== width || this.canvas.height !== height) {
+        this.canvas.width = width
+        this.canvas.height = height
+        if(this.helperCanvas) {
+          this.helperCanvas.width = width
+          this.helperCanvas.height = height
+        }
+      }
+    },
     clear() {
       this.context.clearRect(0, 0, this.canvas.width, this.canvas.height)
       this.context.fillStyle = 'black'
@@ -545,8 +755,9 @@ export default {
       this.context.fill();
     },
     drawLaneCoverTop() {
-      let widthStart = this.canvas.width / 2 - this.canvas.width * this.columnSize * this.keyMode / 2
-      let widthLength = this.canvas.width * this.columnSize * this.keyMode
+      const importedLayout = this.getImportedConfig() ? this.getPlayfieldLayout() : null
+      let widthStart = importedLayout ? importedLayout.playfieldLeft : this.canvas.width / 2 - this.canvas.width * this.columnSize * this.keyMode / 2
+      let widthLength = importedLayout ? importedLayout.playfieldWidth : this.canvas.width * this.columnSize * this.keyMode
       let gradientHeight = this.canvas.height * this.laneCoverTopFade
       let coverHeight = this.canvas.height * this.laneCoverTopPosition
       let gradient = this.context.createLinearGradient(0, coverHeight, 0, coverHeight + gradientHeight)
@@ -560,8 +771,9 @@ export default {
       this.context.fillRect(widthStart, coverHeight, widthLength, gradientHeight)
     },
     drawLaneCoverBottom() {
-      let widthStart = this.canvas.width / 2 - this.canvas.width * this.columnSize * this.keyMode / 2
-      let widthLength = this.canvas.width * this.columnSize * this.keyMode
+      const importedLayout = this.getImportedConfig() ? this.getPlayfieldLayout() : null
+      let widthStart = importedLayout ? importedLayout.playfieldLeft : this.canvas.width / 2 - this.canvas.width * this.columnSize * this.keyMode / 2
+      let widthLength = importedLayout ? importedLayout.playfieldWidth : this.canvas.width * this.columnSize * this.keyMode
       let gradientHeight = this.canvas.height * this.laneCoverBottomFade
       let coverHeight = this.canvas.height * this.laneCoverBottomPosition
       let gradient = this.context.createLinearGradient(0, this.canvas.height - coverHeight, 0, this.canvas.height - coverHeight - gradientHeight)
@@ -597,9 +809,12 @@ export default {
         this.canvas.height)
       this.context.globalAlpha = 1.0;
 
+      const importedLayout = this.getImportedConfig() ? this.getPlayfieldLayout() : null
+      const laneLeft = importedLayout ? importedLayout.playfieldLeft : this.canvas.width / 2 - this.columnSize * this.keyMode * this.canvas.width / 2
+      const laneWidth = importedLayout ? importedLayout.playfieldWidth : this.columnSize * this.keyMode * this.canvas.width
       this.context.fillStyle = 'black'
       this.context.beginPath();
-      this.context.rect(this.canvas.width / 2 - this.columnSize * this.keyMode * this.canvas.width / 2, 0, this.columnSize * this.keyMode * this.canvas.width, this.canvas.height);
+      this.context.rect(laneLeft, 0, laneWidth, this.canvas.height);
       this.context.closePath();
       this.context.fill();
       /*} else {
@@ -635,7 +850,9 @@ export default {
       this.context.fillStyle = 'white'
       this.context.textBaseline = 'bottom'
       this.context.textAlign = 'left'
-      this.context.fillText('OD' + this.timingWindows.toFixed(0) + ', ' + (this.songRate * this.difficulty.beatmap.bpm).toFixed(0) + 'bpm, ' + this.songRate.toFixed(2) + 'x', margin, this.canvas.height - margin)
+      const od = Number(this.timingWindows)
+      const odText = Number.isFinite(od) ? (Number.isInteger(od) ? od.toFixed(0) : od.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')) : '0'
+      this.context.fillText('OD' + odText + ', ' + (this.songRate * this.difficulty.beatmap.bpm).toFixed(0) + 'bpm, ' + this.songRate.toFixed(2) + 'x', margin, this.canvas.height - margin)
 
     },
     drawSongMeter() {
@@ -698,49 +915,403 @@ export default {
       this.context.textAlign = 'center'
       this.context.fillText(this.$t('general.pick'), this.canvas.width / 2, this.canvas.height / 2)
     },
-    drawStage() {
-      if(!this.skinData || !this.skinData.imported) return
-      let laneWidth = this.canvas.width * this.columnSize
-      let playfieldWidth = laneWidth * this.keyMode
-      let playfieldLeft = (this.canvas.width - playfieldWidth) / 2
-      let playfieldRight = playfieldLeft + playfieldWidth
-
-      let leftImage = this.skinData.stageLeftImage
-      if(leftImage && leftImage.width > 0 && leftImage.height > 0 && playfieldLeft > 0) {
-        let height = this.canvas.height
-        let width = height * leftImage.width / leftImage.height
-        if(width > playfieldLeft) {
-          width = playfieldLeft
-          height = width * leftImage.height / leftImage.width
-        }
-        this.context.drawImage(leftImage, playfieldLeft - width, this.canvas.height - height, width, height)
-      }
-
-      let rightImage = this.skinData.stageRightImage
-      if(rightImage && rightImage.width > 0 && rightImage.height > 0 && this.canvas.width - playfieldRight > 0) {
-        let sideSpace = this.canvas.width - playfieldRight
-        let height = this.canvas.height
-        let width = height * rightImage.width / rightImage.height
-        if(width > sideSpace) {
-          width = sideSpace
-          height = width * rightImage.height / rightImage.width
-        }
-        this.context.drawImage(rightImage, playfieldRight, this.canvas.height - height, width, height)
-      }
-
-      let bottomImage = this.skinData.stageBottomImage
-      if(bottomImage && bottomImage.width > 0 && bottomImage.height > 0) {
-        let width = playfieldWidth * 0.625
-        let height = width * bottomImage.height / bottomImage.width
-        let maxHeight = this.canvas.height * 0.75
-        if(height > maxHeight) {
-          height = maxHeight
-          width = height * bottomImage.width / bottomImage.height
-        }
-        this.context.drawImage(bottomImage, this.canvas.width / 2 - width / 2, this.canvas.height - height, width, height)
+    getImportedConfig() {
+      if(!this.skinData || !this.skinData.imported) return null
+      return this.skinData.config || null
+    },
+    getDefaultImportedConfig(keys) {
+      const manifest = this.skinData && this.skinData.manifest
+      const version = (manifest && Number.isFinite(manifest.versionNumber)) ? manifest.versionNumber : 2.7
+      const count = Math.max(1, keys)
+      const columnWidths = new Array(count).fill(48)
+      const columnSpacings = new Array(Math.max(0, count - 1)).fill(0)
+      const columnLineWidths = new Array(count + 1).fill(2)
+      const minimumColumnWidth = 48
+      const widthForNoteHeightScale = 0
+      const explosionScales = new Array(count).fill(1)
+      const holdNoteLightScales = new Array(count).fill(1)
+      const leftColumnSpacings = new Array(count).fill(0)
+      const rightColumnSpacings = new Array(count).fill(0)
+      return {
+        version,
+        keys: count,
+        columnWidths,
+        columnSpacings,
+        columnLineWidths,
+        leftColumnSpacings,
+        rightColumnSpacings,
+        minimumColumnWidth,
+        widthForNoteHeightScale,
+        effectiveWidthForNoteHeightScale: minimumColumnWidth,
+        lightingNWidths: new Array(count).fill(0),
+        lightingLWidths: new Array(count).fill(0),
+        explosionWidths: new Array(count).fill(0),
+        holdNoteLightWidths: new Array(count).fill(0),
+        explosionScales,
+        holdNoteLightScales,
+        lightFramePerSecond: 60,
+        columnStart: 136,
+        columnRight: 19,
+        hitPosition: 124.8,
+        lightPosition: 107.2,
+        scorePosition: 480,
+        comboPosition: 177.6,
+        judgementLine: true,
+        showJudgementLine: true,
+        noteBodyStyle: version < 2.5 ? 0 : 3,
+        configuredNoteBodyStyle: null,
+        specialStyle: null,
+        upsideDown: false,
+        keysUnderNotes: false,
+        separateScore: true,
+        splitStages: false,
+        stageSeparation: 40,
+        barlineHeight: 1.2,
+        comboBurstStyle: null,
+        colours: {},
+        imageLookups: {},
       }
     },
+    isControlOverridden(name) {
+      if(!this.importedBaseControls) return false
+      return Object.prototype.hasOwnProperty.call(this.importedBaseControls, name) &&
+        this[name] !== this.importedBaseControls[name]
+    },
+    getPlayfieldLayout() {
+      const W = this.canvas ? this.canvas.width : 0
+      const H = this.canvas ? this.canvas.height : 0
+      const keys = Math.max(1, this.keyMode || 1)
+      let unit = H / 768
+      const cfg = this.getImportedConfig()
+      if(cfg) {
+        let widths = Array.isArray(cfg.columnWidths) && cfg.columnWidths.length > 0
+          ? cfg.columnWidths.slice()
+          : new Array(keys).fill(48)
+        if(widths.length !== keys) {
+          const resized = []
+          for(let i = 0; i < keys; i++) {
+            resized.push(widths.length > 0 ? (widths[Math.min(i, widths.length - 1)] || 0) : 48)
+          }
+          widths = resized
+        }
+        const spacings = []
+        for(let i = 0; i < keys - 1; i++) {
+          spacings.push(Array.isArray(cfg.columnSpacings) && i < cfg.columnSpacings.length
+            ? (cfg.columnSpacings[i] || 0)
+            : 0)
+        }
+        const totalUnits = widths.reduce((sum, value) => sum + value, 0) +
+          spacings.reduce((sum, value) => sum + value, 0)
+        // Fit the reference playfield into the canvas while preserving its aspect ratio.
+        if(totalUnits > 0 && totalUnits * unit > W) {
+          unit = W / totalUnits
+        }
+        let columnScale = unit
+        if(this.isControlOverridden('columnSize')) {
+          const targetWidth = Math.max(0, this.columnSize * W * keys)
+          const baseWidth = totalUnits * unit
+          if(baseWidth > 0) columnScale = unit * targetWidth / baseWidth
+        }
+        const scaledWidths = widths.map((value) => value * columnScale)
+        const scaledSpacings = spacings.map((value) => value * columnScale)
+        const totalWidth = scaledWidths.reduce((sum, value) => sum + value, 0) +
+          scaledSpacings.reduce((sum, value) => sum + value, 0)
+        const playfieldLeft = (W - totalWidth) / 2
+        const columns = []
+        let cursor = playfieldLeft
+        for(let i = 0; i < keys; i++) {
+          const width = scaledWidths[i]
+          columns.push({
+            index: i,
+            x: cursor,
+            width,
+            leftSpacing: i === 0 ? 0 : scaledSpacings[i - 1] / 2,
+            rightSpacing: i === keys - 1 ? 0 : scaledSpacings[i] / 2,
+          })
+          cursor += width + (i < keys - 1 ? scaledSpacings[i] : 0)
+        }
+        const hitPositionUnits = this.isControlOverridden('hitPosition')
+          ? (this.hitPosition * 768)
+          : (Number.isFinite(cfg.hitPosition) ? cfg.hitPosition : 124.8)
+        const hitPosPx = hitPositionUnits * unit
+        return {
+          imported: true,
+          unit,
+          columnScale,
+          keys,
+          columns,
+          playfieldLeft,
+          playfieldWidth: totalWidth,
+          playfieldRight: playfieldLeft + totalWidth,
+          hitPosPx,
+          hitLineY: H - hitPosPx,
+        }
+      }
+      const laneWidth = this.columnSize * W
+      const totalWidth = laneWidth * keys
+      const playfieldLeft = (W - totalWidth) / 2
+      const columns = []
+      for(let i = 0; i < keys; i++) {
+        columns.push({
+          index: i,
+          x: playfieldLeft + laneWidth * i,
+          width: laneWidth,
+          leftSpacing: 0,
+          rightSpacing: 0,
+        })
+      }
+      const hitPosPx = this.hitPosition * H
+      return {
+        imported: false,
+        unit,
+        columnScale: laneWidth / 48,
+        keys,
+        columns,
+        playfieldLeft,
+        playfieldWidth: totalWidth,
+        playfieldRight: playfieldLeft + totalWidth,
+        hitPosPx,
+        hitLineY: H - hitPosPx,
+      }
+    },
+    getConfigColour(key, fallback) {
+      const cfg = this.getImportedConfig()
+      if(cfg && cfg.colours && Array.isArray(cfg.colours[key])) {
+        const colour = cfg.colours[key]
+        return [colour[0], colour[1], colour[2], colour.length > 3 ? colour[3] : 255]
+      }
+      return fallback
+    },
+    getImageDisplaySize(image) {
+      if(!image) return { width: 0, height: 0 }
+      const scale = image._wmDisplayScale || 1
+      const width = (image.naturalWidth || image.width || 0) * scale
+      const height = (image.naturalHeight || image.height || 0) * scale
+      return { width, height }
+    },
+    getComboCenter() {
+      const W = this.canvas.width
+      const H = this.canvas.height
+      const cfg = this.getImportedConfig()
+      if(cfg && !this.isControlOverridden('comboPosition')) {
+        const comboUnits = Number.isFinite(cfg.comboPosition) ? cfg.comboPosition : 177.6
+        const y = comboUnits * (H / 768)
+        return { x: W / 2, y: this.upScroll ? H - y : y }
+      }
+      return { x: W / 2, y: H - this.comboPosition * H }
+    },
+    getJudgementCenterY() {
+      const H = this.canvas.height
+      const cfg = this.getImportedConfig()
+      if(cfg && !this.isControlOverridden('judgementPosition')) {
+        const scoreUnits = Number.isFinite(cfg.scorePosition) ? cfg.scorePosition : 480
+        const y = scoreUnits * (H / 768)
+        return this.upScroll ? H - y : y
+      }
+      return H - this.judgementPosition * H
+    },
+    withImportedUpScrollFlip(fn) {
+      if(this.upScroll && !this.inFlippedCanvas) {
+        const W = this.canvas.width
+        const H = this.canvas.height
+        this.context.save()
+        this.context.translate(W / 2, H / 2)
+        this.context.scale(1, -1)
+        this.context.translate(-W / 2, -H / 2)
+        try {
+          fn()
+        } finally {
+          this.context.restore()
+        }
+        return
+      }
+      fn()
+    },
+    drawTintedImage(image, x, y, width, height, colour, alpha, composite) {
+      if(!image || width <= 0 || height <= 0) return
+      const ctx = this.context
+      const r = colour ? colour[0] : 255
+      const g = colour ? colour[1] : 255
+      const b = colour ? colour[2] : 255
+      const isWhite = r === 255 && g === 255 && b === 255
+      ctx.save()
+      if(composite) ctx.globalCompositeOperation = composite
+      if(alpha != null) ctx.globalAlpha *= Math.max(0, Math.min(1, alpha))
+      if(isWhite) {
+        ctx.drawImage(image, x, y, width, height)
+      } else {
+        const imageWidth = image.naturalWidth || image.width || 1
+        const imageHeight = image.naturalHeight || image.height || 1
+        if(!this._tintCanvas) this._tintCanvas = document.createElement('canvas')
+        const tint = this._tintCanvas
+        tint.width = Math.max(1, Math.round(imageWidth))
+        tint.height = Math.max(1, Math.round(imageHeight))
+        const tctx = tint.getContext('2d')
+        tctx.clearRect(0, 0, tint.width, tint.height)
+        tctx.globalCompositeOperation = 'source-over'
+        tctx.drawImage(image, 0, 0, tint.width, tint.height)
+        tctx.globalCompositeOperation = 'source-in'
+        tctx.fillStyle = `rgb(${r},${g},${b})`
+        tctx.fillRect(0, 0, tint.width, tint.height)
+        ctx.drawImage(tint, x, y, width, height)
+      }
+      ctx.restore()
+    },
+    drawStage(includeForeground = true) {
+      if(!this.skinData || !this.skinData.imported) return
+      const W = this.canvas.width
+      const H = this.canvas.height
+      const layout = this.getPlayfieldLayout()
+      const cfg = this.getImportedConfig() || this.getDefaultImportedConfig(this.keyMode)
+      const unit = layout.unit
+      const playfieldLeft = layout.playfieldLeft
+      const playfieldRight = layout.playfieldRight
+
+      const drawSide = (image, sideSpace, isLeft) => {
+        if(!image) return
+        const size = this.getImageDisplaySize(image)
+        if(!(size.width > 0 && size.height > 0)) return
+        const aspect = size.width / size.height
+        let height = H
+        let width = height * aspect
+        if(sideSpace > 0 && width > sideSpace) {
+          width = sideSpace
+          height = width / aspect
+        }
+        if(!(width > 0 && height > 0)) return
+        const x = isLeft
+          ? playfieldLeft - width + 0.05 * unit
+          : playfieldRight - 0.05 * unit
+        this.context.drawImage(image, x, H - height, width, height)
+      }
+
+      if(!this.skinData.stageLeftDisabled) {
+        drawSide(this.skinData.stageLeftImage, playfieldLeft, true)
+      }
+      if(!this.skinData.stageRightDisabled) {
+        drawSide(this.skinData.stageRightImage, W - playfieldRight, false)
+      }
+
+      const version = Number.isFinite(cfg.version) ? cfg.version : 2.7
+      const lineTop = this.upScroll ? layout.hitPosPx : 0
+      const lineBottom = this.upScroll ? H : layout.hitLineY
+      const lineHeight = Math.max(0, lineBottom - lineTop)
+      const columnLineColour = this.getConfigColour('ColourColumnLine', [255, 255, 255, 255])
+      let columnLineAlpha = columnLineColour[3] / 255
+      if(columnLineColour[3] === 0) columnLineAlpha = 0
+      else columnLineAlpha = columnLineAlpha * columnLineAlpha
+
+      for(let i = 0; i < layout.columns.length; i++) {
+        const column = layout.columns[i]
+        const backgroundColour = this.getConfigColour('Colour' + (i + 1), [0, 0, 0, 255])
+        let backgroundAlpha = backgroundColour[3] / 255
+        if(backgroundColour[3] === 0) backgroundAlpha = 0
+        else backgroundAlpha = backgroundAlpha * backgroundAlpha
+        if(backgroundAlpha > 0) {
+          this.context.save()
+          this.context.globalAlpha = backgroundAlpha
+          this.context.fillStyle = `rgb(${backgroundColour[0]},${backgroundColour[1]},${backgroundColour[2]})`
+          this.context.fillRect(column.x, 0, column.width, H)
+          this.context.restore()
+        }
+
+        if(lineHeight > 0 && columnLineAlpha > 0) {
+          const leftWidthUnits = Array.isArray(cfg.columnLineWidths) && i < cfg.columnLineWidths.length
+            ? cfg.columnLineWidths[i]
+            : 2
+          const rightWidthUnits = Array.isArray(cfg.columnLineWidths) && i + 1 < cfg.columnLineWidths.length
+            ? cfg.columnLineWidths[i + 1]
+            : 2
+          const leftWidth = leftWidthUnits * 0.740 * unit
+          const rightWidth = rightWidthUnits * 0.740 * unit
+          const isLast = i === layout.columns.length - 1
+          const hasLeft = leftWidthUnits > 0
+          const hasRight = ((rightWidthUnits > 0 && version >= 2.4) || isLast) && rightWidth > 0
+          this.context.save()
+          this.context.globalAlpha = columnLineAlpha
+          this.context.fillStyle = `rgb(${columnLineColour[0]},${columnLineColour[1]},${columnLineColour[2]})`
+          if(hasLeft) {
+            this.context.fillRect(column.x, lineTop, leftWidth, lineHeight)
+          }
+          if(hasRight) {
+            const shift = isLast ? 0.16 * unit : 0
+            this.context.fillRect(column.x + column.width - rightWidth - shift, lineTop, rightWidth, lineHeight)
+          }
+          this.context.restore()
+        }
+      }
+
+      if(includeForeground) this.drawStageForeground(layout)
+    },
+    drawStageForeground(layout) {
+      if(!this.skinData || !this.skinData.imported || this.skinData.stageBottomDisabled) return
+      const frames = this.skinData.stageBottomFrames
+      if(!Array.isArray(frames) || frames.length === 0) return
+      const now = this.getNow()
+      const frameLength = 1000 / 60
+      const frameIndex = Math.floor(now / frameLength) % frames.length
+      const image = frames[frameIndex]
+      if(!image) return
+      const size = this.getImageDisplaySize(image)
+      if(!(size.width > 0 && size.height > 0)) return
+      const layoutInfo = layout || this.getPlayfieldLayout()
+      const unit = layoutInfo.unit
+      const scale = 1.6
+      let width = size.width * scale * unit
+      let height = size.height * scale * unit
+      if(!(width > 0 && height > 0)) return
+      const maxWidth = this.canvas.width
+      const maxHeight = this.canvas.height
+      if(width > maxWidth) {
+        const factor = maxWidth / width
+        width *= factor
+        height *= factor
+      }
+      if(height > maxHeight) {
+        const factor = maxHeight / height
+        width *= factor
+        height *= factor
+      }
+      const centerX = layoutInfo.playfieldLeft + layoutInfo.playfieldWidth / 2
+      const y = this.upScroll ? 0 : this.canvas.height - height
+      this.context.drawImage(image, centerX - width / 2, y, width, height)
+    },
     drawHint() {
+      if(this.skinData && this.skinData.imported) {
+        if(this.skinData.hintDisabled) return
+        const hintImage = this.skinData.hintImage
+        if(!hintImage || !hintImage.width || !hintImage.height) return
+        const layout = this.getPlayfieldLayout()
+        if(!(layout.playfieldWidth > 0)) return
+        const drawHintImported = () => {
+          const hintWidth = layout.playfieldWidth
+          const hintHeight = hintWidth * hintImage.height / hintImage.width
+          const hitLineY = layout.hitLineY
+          this.context.drawImage(
+            hintImage,
+            layout.playfieldLeft,
+            hitLineY - hintHeight / 2,
+            hintWidth,
+            hintHeight
+          )
+          const cfg = this.getImportedConfig() || this.getDefaultImportedConfig(this.keyMode)
+          const showLine = cfg.judgementLine !== false
+          if(showLine) {
+            const colour = this.getConfigColour('ColourJudgementLine', [255, 255, 255, 255])
+            let colourAlpha = colour[3] / 255
+            if(colour[3] === 0) colourAlpha = 1
+            const alpha = 0.9 * colourAlpha
+            const lineHeight = Math.max(1, layout.unit)
+            this.context.save()
+            this.context.globalAlpha *= alpha
+            this.context.fillStyle = `rgb(${colour[0]},${colour[1]},${colour[2]})`
+            this.context.fillRect(layout.playfieldLeft, hitLineY - lineHeight / 2, layout.playfieldWidth, lineHeight)
+            this.context.restore()
+          }
+        }
+        this.withImportedUpScrollFlip(drawHintImported)
+        return
+      }
       let hintImage = this.skinData.hintImage
       if(!hintImage || !hintImage.width || !hintImage.height) return
       let laneWidth = this.canvas.width * this.columnSize * this.keyMode
@@ -759,65 +1330,219 @@ export default {
       }
     },
     drawLighting() {
+      if(this.skinData && this.skinData.imported) {
+        this.withImportedUpScrollFlip(() => this.drawImportedLighting())
+        return
+      }
       let now = this.getNow()
       let laneWidth = this.columnSize * this.canvas.width
       let playfieldLeft = (this.canvas.width - (laneWidth * this.keyMode)) / 2
-      let hitLineY = this.canvas.height - (this.hitPosition * this.canvas.height)
       for(let i = 0; i < this.keyBindings[this.keyMode].length ; i++) {
         if (!this.keysDown[i]) continue
-        if(this.skinData.imported) {
-          let stageLightImage = this.skinData.stageLightImage
-          if(stageLightImage && stageLightImage.width > 0 && stageLightImage.height > 0) {
-            let stageWidth = laneWidth
-            let stageHeight = stageWidth * stageLightImage.height / stageLightImage.width
-            let maxHeight = this.canvas.height * 1.25
-            if(stageHeight > maxHeight) {
-              stageHeight = maxHeight
-              stageWidth = stageHeight * stageLightImage.width / stageLightImage.height
-            }
-            let centerX = playfieldLeft + laneWidth * i + laneWidth / 2
-            this.context.drawImage(stageLightImage, centerX - stageWidth / 2, hitLineY - stageHeight / 2, stageWidth, stageHeight)
+        let lightingImage = this.skinData.noteColored ? this.skinData.lightingImage : this.skinData.lightingImages[i]
+        if(!lightingImage || !lightingImage.width || !lightingImage.height) continue
+        let lightingWidth = laneWidth
+        let lightingHeight = lightingWidth * lightingImage.height / lightingImage.width
+        this.context.drawImage(lightingImage,
+        playfieldLeft + (lightingWidth * i),
+        this.canvas.height - lightingHeight - (this.hitPosition * this.canvas.height),
+        lightingWidth,
+        lightingHeight)
+      }
+      void now
+    },
+    syncLightStates(now) {
+      if(!Array.isArray(this.lightStates)) this.lightStates = []
+      const keys = Math.max(1, this.keyMode || 1)
+      for(let i = 0; i < keys; i++) {
+        const down = !!(this.keysDown && this.keysDown[i])
+        let state = this.lightStates[i]
+        if(!state) {
+          state = { down, pressTime: now, releaseTime: down ? null : now }
+          this.lightStates[i] = state
+          continue
+        }
+        if(state.down !== down) {
+          state.down = down
+          if(down) {
+            state.pressTime = now
+            state.releaseTime = null
+          } else {
+            state.releaseTime = now
           }
-          let activeNote = this.notes && this.notes[i] ? this.getFirstActiveNote(this.notes[i]) : null
-          let isLong = activeNote != null && activeNote.objectName == 'longnote' && activeNote.pressed
-          let lightingSpec = isLong ? this.skinData.lightingL : this.skinData.lightingN
-          if(lightingSpec && lightingSpec.disabled) continue
-          let lightingImage = null
-          let lightingWidth = laneWidth
-          if(lightingSpec && lightingSpec.frames && lightingSpec.frames.length > 0) {
-            let fps = lightingSpec.fps > 0 ? lightingSpec.fps : 48
-            let frameIndex = Math.floor((now / 1000) * fps) % lightingSpec.frames.length
-            lightingImage = lightingSpec.frames[frameIndex]
-            let requestedWidth = lightingSpec.widths ? lightingSpec.widths[i] : null
-            if(requestedWidth > 0) {
-              let columnWidth = lightingSpec.columnWidths ? lightingSpec.columnWidths[i] : null
-              if(columnWidth > 0) {
-                let ratio = requestedWidth / columnWidth
-                lightingWidth = laneWidth * Math.max(0.05, Math.min(4, ratio))
+        }
+      }
+      return this.lightStates
+    },
+    drawImportedLighting() {
+      if(!this.skinData) return
+      const now = this.getNow()
+      const H = this.canvas.height
+      const layout = this.getPlayfieldLayout()
+      const cfg = this.getImportedConfig() || this.getDefaultImportedConfig(this.keyMode)
+      const unit = layout.unit
+      const keys = Math.max(1, this.keyMode || 1)
+      const states = this.syncLightStates(now)
+
+      // Column stage lights.
+      const stageLightFrames = Array.isArray(this.skinData.stageLightFrames) ? this.skinData.stageLightFrames : []
+      const stageLightDisabled = !!this.skinData.stageLightDisabled
+      if(!stageLightDisabled && stageLightFrames.length > 0) {
+        const fps = (cfg.lightFramePerSecond > 0 ? cfg.lightFramePerSecond : 60)
+        const frameLength = 1000 / fps
+        const frameIndex = Math.floor(now / frameLength) % stageLightFrames.length
+        const image = stageLightFrames[frameIndex]
+        if(image) {
+          const size = this.getImageDisplaySize(image)
+          for(let i = 0; i < keys; i++) {
+            const state = states[i]
+            let alpha = 0
+            let scaleY = 1
+            if(state && state.down) {
+              alpha = 1
+              scaleY = 1
+            } else if(state && state.releaseTime != null) {
+              const t = Math.min(1, Math.max(0, (now - state.releaseTime) / 250))
+              alpha = 1 - t
+              scaleY = 1 - t
+            }
+            if(alpha <= 0) continue
+            const column = layout.columns[i]
+            if(!column) continue
+            const colour = this.getConfigColour('ColourLight' + (i + 1), [255, 255, 255, 255])
+            let colourAlpha = colour[3] / 255
+            if(colour[3] === 0) colourAlpha = 1
+            if(size.width > 0 && size.height > 0) {
+              const dimensionScale = layout.columnScale || unit
+              const drawWidth = column.width
+              const drawHeight = size.height * dimensionScale * scaleY
+              const lightUnits = Number.isFinite(cfg.lightPosition) ? cfg.lightPosition : 107.2
+              const lightBottom = H - lightUnits * unit
+              const x = column.x + (column.width - drawWidth) / 2
+              const y = lightBottom - drawHeight
+              this.drawTintedImage(image, x, y, drawWidth, drawHeight, colour, alpha * colourAlpha, 'source-over')
+            }
+          }
+        }
+      }
+
+      const lightingN = this.skinData.lightingN || { frames: [], disabled: false }
+      const lightingL = this.skinData.lightingL || { frames: [], disabled: false }
+      const framesN = Array.isArray(lightingN.frames) ? lightingN.frames : []
+      const framesL = Array.isArray(lightingL.frames) ? lightingL.frames : []
+      const canN = !lightingN.disabled && !(lightingN.explicit && framesN.length === 0)
+      const canL = !lightingL.disabled && !(lightingL.explicit && framesL.length === 0)
+      this.removeOldEffects()
+      const effects = this.onGoingEffects
+      const effectColumns = new Set()
+      if(effects && typeof effects.length === 'number') {
+        for(let i = 0; i < effects.length; i++) {
+          const item = effects.peekAt(i)
+          if(item && item.startTime != null && now - item.startTime >= 0 && now - item.startTime <= 200) {
+            effectColumns.add(item.id)
+          }
+        }
+      }
+
+      for(let i = 0; i < keys; i++) {
+        const column = layout.columns[i]
+        if(!column) continue
+        const centerX = column.x + column.width / 2
+        const hitLineY = layout.hitLineY
+        const activeNote = this.notes && this.notes[i] ? this.getFirstActiveNote(this.notes[i]) : null
+        const isLong = activeNote != null && activeNote.objectName == 'longnote' && activeNote.pressed
+
+        // Hold note light.
+        if(isLong && canL) {
+          if(framesL.length > 0) {
+            const frameLength = lightingL.frameLength > 0 ? lightingL.frameLength : Math.max(1000 / 60, 170 / framesL.length)
+            const frameIndex = Math.floor(now / frameLength) % framesL.length
+            const image = framesL[frameIndex]
+            if(image) {
+              const size = this.getImageDisplaySize(image)
+              const scale = Array.isArray(lightingL.scales) && lightingL.scales[i] != null
+                ? lightingL.scales[i]
+                : (cfg.holdNoteLightScales && cfg.holdNoteLightScales[i] != null ? cfg.holdNoteLightScales[i] : 1)
+              const dimensionScale = layout.columnScale || unit
+              const drawWidth = size.width * scale * dimensionScale
+              const drawHeight = size.height * scale * dimensionScale
+              if(drawWidth > 0 && drawHeight > 0) {
+                this.drawTintedImage(
+                  image,
+                  centerX - drawWidth / 2,
+                  hitLineY - drawHeight / 2,
+                  drawWidth,
+                  drawHeight,
+                  [255, 255, 255, 255],
+                  1,
+                  'lighter'
+                )
               }
             }
-          } else if(this.skinData.lightingImages) {
-            lightingImage = this.skinData.lightingImages[i]
+          } else if(!lightingL.explicit && this.skinData.lightingImages && this.skinData.lightingImages[i]) {
+            const image = this.skinData.lightingImages[i]
+            const size = this.getImageDisplaySize(image)
+            if(size.width > 0 && size.height > 0) {
+              const drawWidth = column.width
+              const drawHeight = drawWidth * size.height / size.width
+              this.drawTintedImage(image, centerX - drawWidth / 2, hitLineY - drawHeight / 2, drawWidth, drawHeight, [255, 255, 255, 255], 1, 'lighter')
+            }
           }
-          if(!lightingImage || !lightingImage.width || !lightingImage.height) continue
-          let lightingHeight = lightingWidth * lightingImage.height / lightingImage.width
-          let lightingX = playfieldLeft + laneWidth * i + (laneWidth - lightingWidth) / 2
-          this.context.drawImage(
-            lightingImage,
-            lightingX,
-            hitLineY - (lightingHeight / 2),
-            lightingWidth,
-            lightingHeight)
-        } else {
-          let lightingImage = this.skinData.noteColored ? this.skinData.lightingImage : this.skinData.lightingImages[i]
-          if(!lightingImage || !lightingImage.width || !lightingImage.height) continue
-          let lightingWidth = laneWidth
-          let lightingHeight = lightingWidth * lightingImage.height / lightingImage.width
-          this.context.drawImage(lightingImage,
-          playfieldLeft + (lightingWidth * i),
-          this.canvas.height - lightingHeight - (this.hitPosition * this.canvas.height),
-          lightingWidth,
-          lightingHeight)
+        }
+
+        // Hit explosions and normal hit lighting.
+        let drewExplosion = false
+        if(effects && typeof effects.length === 'number' && framesN.length > 0 && canN) {
+          for(let e = 0; e < effects.length; e++) {
+            const item = effects.peekAt(e)
+            if(!item || item.id !== i || item.startTime == null) continue
+            const age = now - item.startTime
+            if(age < 0 || age > 200) continue
+            const frameLength = lightingN.frameLength > 0 ? lightingN.frameLength : Math.max(1000 / 60, 170 / framesN.length)
+            const frameIndex = Math.min(framesN.length - 1, Math.max(0, Math.floor(age / frameLength)))
+            const image = framesN[frameIndex]
+            if(!image) continue
+            const size = this.getImageDisplaySize(image)
+            const scale = Array.isArray(lightingN.scales) && lightingN.scales[i] != null
+              ? lightingN.scales[i]
+              : (cfg.explosionScales && cfg.explosionScales[i] != null ? cfg.explosionScales[i] : 1)
+            const dimensionScale = layout.columnScale || unit
+            const drawWidth = size.width * scale * dimensionScale
+            const drawHeight = size.height * scale * dimensionScale
+            const alpha = age < 80 ? age / 80 : Math.max(0, 1 - (age - 80) / 120)
+            if(drawWidth > 0 && drawHeight > 0) {
+              this.drawTintedImage(image, centerX - drawWidth / 2, hitLineY - drawHeight / 2, drawWidth, drawHeight, [255, 255, 255, 255], alpha, 'lighter')
+            }
+            drewExplosion = true
+          }
+        }
+        const isDown = !!(this.keysDown && this.keysDown[i])
+        if(!drewExplosion && isDown && !effectColumns.has(i)) {
+          if(canN && framesN.length > 0) {
+            const frameLength = lightingN.frameLength > 0 ? lightingN.frameLength : Math.max(1000 / 60, 170 / framesN.length)
+            const frameIndex = Math.floor(now / frameLength) % framesN.length
+            const image = framesN[frameIndex]
+            if(image) {
+              const size = this.getImageDisplaySize(image)
+              const scale = Array.isArray(lightingN.scales) && lightingN.scales[i] != null
+                ? lightingN.scales[i]
+                : (cfg.explosionScales && cfg.explosionScales[i] != null ? cfg.explosionScales[i] : 1)
+              const dimensionScale = layout.columnScale || unit
+              const drawWidth = size.width * scale * dimensionScale
+              const drawHeight = size.height * scale * dimensionScale
+              if(drawWidth > 0 && drawHeight > 0) {
+                this.drawTintedImage(image, centerX - drawWidth / 2, hitLineY - drawHeight / 2, drawWidth, drawHeight, [255, 255, 255, 255], 1, 'lighter')
+              }
+            }
+          } else if(canN && !lightingN.explicit && this.skinData.lightingImages && this.skinData.lightingImages[i]) {
+            const image = this.skinData.lightingImages[i]
+            const size = this.getImageDisplaySize(image)
+            if(size.width > 0 && size.height > 0) {
+              const drawWidth = column.width
+              const drawHeight = drawWidth * size.height / size.width
+              this.drawTintedImage(image, centerX - drawWidth / 2, hitLineY - drawHeight / 2, drawWidth, drawHeight, [255, 255, 255, 255], 1, 'lighter')
+            }
+          }
         }
       }
     },
@@ -831,7 +1556,10 @@ export default {
       this.context.fillStyle = 'white'
       this.context.textBaseline = 'middle'
       this.context.textAlign = 'center'
-      this.context.fillText(this.combo.toFixed(0), this.canvas.width / 2, this.canvas.height - this.canvas.height * this.comboPosition)
+      const center = this.skinData && this.skinData.imported
+        ? this.getComboCenter()
+        : { x: this.canvas.width / 2, y: this.canvas.height - this.canvas.height * this.comboPosition }
+      this.context.fillText(this.combo.toFixed(0), center.x, center.y)
     },
     drawComboImages() {
       let comboString = this.combo.toFixed(0)
@@ -847,14 +1575,16 @@ export default {
         let digit = parseInt(comboString[i], 10)
         let glyph = glyphs[digit]
         if(!glyph || !glyph.image || !glyph.crop || !glyph.crop.w || !glyph.crop.h) return
-        let width = glyph.crop.w * scale
-        let height = glyph.crop.h * scale
+        const glyphScale = glyph.displayScale || 1
+        let width = glyph.crop.w * glyphScale * scale
+        let height = glyph.crop.h * glyphScale * scale
         layout.push({ glyph, width, height })
         totalWidth += width
       }
       totalWidth -= overlap * (layout.length - 1)
-      let centerX = this.canvas.width / 2
-      let centerY = this.canvas.height - (this.comboPosition * this.canvas.height)
+      const center = this.getComboCenter()
+      let centerX = center.x
+      let centerY = center.y
       let x = centerX - totalWidth / 2
       for(let i = 0; i < layout.length; i++) {
         let item = layout[i]
@@ -873,7 +1603,43 @@ export default {
       }
     },
     drawJudgement() {
-      let difference = this.getNow() - this.lastHitTime
+      const difference = this.getNow() - this.lastHitTime
+      if(this.skinData && this.skinData.imported) {
+        if(!(difference >= 0 && difference <= 220)) return
+        const judgementImage = this.skinData.judgementImages[this.lastJudgement]
+        if(!judgementImage || !judgementImage.width || !judgementImage.height) return
+        const isMiss = this.lastJudgement === 5
+        let animScale = 1
+        let rotation = 0
+        if(isMiss) {
+          animScale = difference < 100 ? 1.2 - 0.2 * (difference / 100) : 1
+          const seed = Math.sin((this.lastHitTime || 0) * 0.0137) * 43758.5453
+          rotation = (seed - Math.floor(seed) - 0.5) * 11.46
+        } else if(difference < 40) {
+          animScale = 0.8 + 0.2 * (difference / 40)
+        } else if(difference < 80) {
+          animScale = 0.85 - 0.15 * ((difference - 40) / 40)
+        } else if(difference < 180) {
+          animScale = 0.7
+        } else {
+          animScale = 0.7 - 0.3 * ((difference - 180) / 40)
+        }
+        const bounce = this.judgementBounce * Math.max(0, 1 - difference / this.judgementEffectTime)
+        const baseHeight = this.canvas.height * this.judgementSize
+        const judgementHeight = baseHeight * animScale * (1 + bounce)
+        const judgementWidth = judgementHeight * judgementImage.width / judgementImage.height
+        let alpha = 1
+        if(difference < 20) alpha = difference / 20
+        else if(difference > 180) alpha = Math.max(0, 1 - (difference - 180) / 40)
+        const centerY = this.getJudgementCenterY()
+        this.context.save()
+        this.context.globalAlpha *= alpha
+        this.context.translate(this.canvas.width / 2, centerY)
+        if(rotation) this.context.rotate(rotation * Math.PI / 180)
+        this.context.drawImage(judgementImage, -judgementWidth / 2, -judgementHeight / 2, judgementWidth, judgementHeight)
+        this.context.restore()
+        return
+      }
       if(difference < this.judgementTime) {
         let judgementImage = this.skinData.judgementImages[this.lastJudgement]
         if(!judgementImage || !judgementImage.width || !judgementImage.height) return
@@ -888,6 +1654,7 @@ export default {
       }
     },
     drawEffects() {
+      if(this.skinData && this.skinData.imported) return
       let now = this.getNow()
       this.context.globalCompositeOperation = 'screen'
       this.removeOldEffects()
@@ -904,13 +1671,19 @@ export default {
       this.context.globalCompositeOperation = 'source-over'
     },
     drawReceptors() {
+      if(this.skinData && this.skinData.imported) {
+        this.withImportedUpScrollFlip(() => this.drawImportedReceptors())
+        return
+      }
+      let receptorWidth = this.columnSize * this.canvas.width
+      let hitLineY = this.canvas.height - (this.hitPosition * this.canvas.height)
       for(let i = 0; i < this.keyBindings[this.keyMode].length ; i++) {
         let receptorImage = this.skinData.noteColored ? this.skinData.receptorImage : this.skinData.receptorImages[i]
         let receptorDownImage = this.skinData.noteColored ? this.skinData.receptorDownImage : this.skinData.receptorDownImages[i]
-        let receptorWidth = this.columnSize * this.canvas.width
-        let receptorHeight =  receptorWidth * receptorImage.height / receptorImage.width
+        let activeReceptor = this.keysDown[i] ? receptorDownImage : receptorImage
+        let receptorHeight = receptorWidth * activeReceptor.height / activeReceptor.width
         let receptorStartX = ((this.canvas.width - (receptorWidth * this.keyMode)) / 2) + (receptorWidth * i)
-        let receptorStartY = this.canvas.height - (this.hitPosition * this.canvas.height) - (receptorHeight / 2)
+        let receptorStartY = hitLineY - (receptorHeight / 2)
 
         this.context.save()
         this.context.translate(receptorStartX + receptorWidth / 2, receptorStartY + receptorHeight / 2);
@@ -920,28 +1693,66 @@ export default {
           this.context.rotate(this.skinData.rotate[this.keyMode][i])
         this.context.translate(-receptorStartX - receptorWidth / 2, -receptorStartY - receptorHeight / 2);
 
-        if (this.keysDown[i]) {
-          this.context.drawImage(
-            receptorDownImage,
-            receptorStartX,
-            receptorStartY,
-            receptorWidth,
-            receptorHeight
-          )
-        } else {
-          this.context.drawImage(
-            receptorImage,
-            receptorStartX,
-            receptorStartY,
-            receptorWidth,
-            receptorHeight
-          )
-        }
+        this.context.drawImage(
+          activeReceptor,
+          receptorStartX,
+          receptorStartY,
+          receptorWidth,
+          receptorHeight
+        )
 
         this.context.restore()
       }
     },
+    drawImportedReceptors() {
+      if(!this.skinData) return
+      const now = this.getNow()
+      const layout = this.getPlayfieldLayout()
+      const states = this.syncLightStates(now)
+      const keys = layout.columns.length
+      for(let i = 0; i < keys; i++) {
+        const column = layout.columns[i]
+        if(!column) continue
+        const upImage = this.skinData.receptorImages ? this.skinData.receptorImages[i] : null
+        const downImage = this.skinData.receptorDownImages ? this.skinData.receptorDownImages[i] : null
+        const isDown = !!(this.keysDown && this.keysDown[i])
+        const state = states[i]
+        const showDown = isDown || !!(state && state.releaseTime != null && (now - state.releaseTime) < 80)
+        const activeImage = showDown ? (downImage || upImage) : upImage
+        if(!activeImage || !activeImage.width || !activeImage.height) continue
+        const size = this.getImageDisplaySize(activeImage)
+        if(!(size.width > 0 && size.height > 0)) continue
+        const dimensionScale = layout.columnScale || layout.unit
+        const receptorWidth = column.width
+        // Legacy key sprites keep their native texture height and stretch to the column width.
+        const receptorHeight = size.height * dimensionScale
+        const receptorStartX = column.x
+        let receptorBottom = this.canvas.height
+        if(this.isControlOverridden('hitPosition') && this.importedBaseControls &&
+           Number.isFinite(this.importedBaseControls.hitPosition)) {
+          receptorBottom -= (this.hitPosition - this.importedBaseControls.hitPosition) * this.canvas.height
+        }
+        const receptorStartY = receptorBottom - receptorHeight
+        this.context.save()
+        if(this.skinData.rotate && this.skinData.rotate[this.keyMode]) {
+          this.context.translate(receptorStartX + receptorWidth / 2, receptorStartY + receptorHeight / 2)
+          this.context.rotate(this.skinData.rotate[this.keyMode][i])
+          this.context.translate(-receptorStartX - receptorWidth / 2, -receptorStartY - receptorHeight / 2)
+        }
+        this.context.drawImage(activeImage, receptorStartX, receptorStartY, receptorWidth, receptorHeight)
+        this.context.restore()
+      }
+    },
+    isHoldFrozen(note, difference) {
+      if(!note || note.objectName !== 'longnote' || !note.pressed || !(difference < 0)) return false
+      const headOk = note.headJudged === undefined ? true : (note.headJudged && note.headJudgement !== 5)
+      return !!(headOk && !note.bodyBroken)
+    },
     drawNotes() {
+      if(this.skinData && this.skinData.imported) {
+        this.withImportedUpScrollFlip(() => this.drawImportedNotes())
+        return
+      }
       let now = this.getNow()
       let playableHeight = this.canvas.height - (this.hitPosition * this.canvas.height)
       let screenTime = this.scrollSpeed //miliseconds that will appear on screen
@@ -949,6 +1760,7 @@ export default {
       for(let column = 0; column < this.notes.length; column++) {
         for(let i = 0; i < this.notes[column].length; i++) {
           let note = this.notes[column].peekAt(i)
+          if(!note || note.completed) continue
           let difference = this.paused ? this.playStartTime + this.visualOffset + note.startTime - this.pauseStartTime : this.playStartTime + this.visualOffset + note.startTime - now
           if(difference < screenTime) {
             let noteImage = this.skinData.noteColored ? (this.skinData.noteImages[note.timing] != null ? this.skinData.noteImages[note.timing] : this.skinData.noteImages[16]) : this.skinData.noteImages[column]
@@ -976,7 +1788,7 @@ export default {
                 ((this.canvas.width - (noteWidth * this.keyMode)) / 2) + (noteWidth * column),
                 playableHeight - (difference * playableHeight / screenTime) - bodyHeight,
                 noteWidth,
-                note.pressed && difference < 0 ? pressedBodyHeight : bodyHeight,
+                this.isHoldFrozen(note, difference) ? pressedBodyHeight : bodyHeight,
               )
               this.helperContext.drawImage( // longnote cap
                 lnCapImage,
@@ -987,7 +1799,7 @@ export default {
               )
 
               let noteStartX = ((this.canvas.width - (noteWidth * this.keyMode)) / 2) + (noteWidth * column)
-              let noteStartY = note.pressed && difference < 0 ? playableHeight - (noteHeight / 2) : playableHeight - (difference * playableHeight / screenTime) - (noteHeight / 2)
+              let noteStartY = this.isHoldFrozen(note, difference) ? playableHeight - (noteHeight / 2) : playableHeight - (difference * playableHeight / screenTime) - (noteHeight / 2)
 
               this.helperContext.save()
               this.helperContext.translate(noteStartX + noteWidth / 2, noteStartY + noteHeight / 2);
@@ -1036,6 +1848,124 @@ export default {
             }
           } else {
             break
+          }
+        }
+      }
+    },
+    drawImportedNotes() {
+      if(!this.skinData || !this.notes) return
+      const now = this.getNow()
+      const layout = this.getPlayfieldLayout()
+      const cfg = this.getImportedConfig() || this.getDefaultImportedConfig(this.keyMode)
+      const unit = layout.unit
+      const playableHeight = layout.hitLineY
+      const screenTime = this.scrollSpeed
+      if(!(screenTime > 0) || !(playableHeight > 0)) return
+      const noteHeightScaleUnits = cfg.effectiveWidthForNoteHeightScale > 0
+        ? cfg.effectiveWidthForNoteHeightScale
+        : (cfg.minimumColumnWidth > 0 ? cfg.minimumColumnWidth : 48)
+      const noteHeightScale = noteHeightScaleUnits * (layout.columnScale || unit)
+      const noteBodyStyle = cfg.noteBodyStyle != null ? cfg.noteBodyStyle : 0
+      const ctx = this.context
+
+      for(let column = 0; column < this.notes.length; column++) {
+        const columnInfo = layout.columns[column]
+        if(!columnInfo) continue
+        const columnX = columnInfo.x
+        const noteWidth = columnInfo.width
+        if(!(noteWidth > 0)) continue
+        for(let i = 0; i < this.notes[column].length; i++) {
+          const note = this.notes[column].peekAt(i)
+          if(!note || note.completed) continue
+          const difference = this.paused
+            ? this.playStartTime + this.visualOffset + note.startTime - this.pauseStartTime
+            : this.playStartTime + this.visualOffset + note.startTime - now
+          if(difference >= screenTime) break
+          const timeY = playableHeight - (difference * playableHeight / screenTime)
+          const noteImage = this.skinData.noteImages ? this.skinData.noteImages[column] : null
+          if(note.objectName == 'longnote') {
+            const lnBodyImage = this.skinData.lnBodyImages ? this.skinData.lnBodyImages[column] : null
+            const lnCapImage = (this.skinData.lnTailImages && this.skinData.lnTailImages[column]) ||
+              (this.skinData.lnCapImages && this.skinData.lnCapImages[column]) || null
+            const lnHeadImage = (this.skinData.lnHeadImages && this.skinData.lnHeadImages[column]) || noteImage || null
+            const capDifference = this.paused
+              ? this.playStartTime + this.visualOffset + note.endTime - this.pauseStartTime
+              : this.playStartTime + this.visualOffset + note.endTime - now
+            const capHeight = lnCapImage
+              ? noteHeightScale * (lnCapImage.height / lnCapImage.width)
+              : 0
+            const headHeight = lnHeadImage
+              ? noteHeightScale * (lnHeadImage.height / lnHeadImage.width)
+              : 0
+            const pressedBodyHeight = capDifference * playableHeight / screenTime
+            const bodyHeight = (capDifference - difference) * playableHeight / screenTime
+            const actualBodyHeight = this.isHoldFrozen(note, difference) ? pressedBodyHeight : bodyHeight
+            const bodyTop = timeY - actualBodyHeight
+            const missedAlpha = note.missed ? 0.5 : 1
+            if(lnBodyImage && actualBodyHeight > 0 && noteWidth > 0) {
+              ctx.save()
+              ctx.globalAlpha *= missedAlpha
+              if(noteBodyStyle === 0) {
+                ctx.drawImage(lnBodyImage, columnX, bodyTop, noteWidth, actualBodyHeight)
+              } else {
+                const tileHeight = noteWidth * (lnBodyImage.height / lnBodyImage.width)
+                if(tileHeight > 0) {
+                  ctx.beginPath()
+                  ctx.rect(columnX, bodyTop, noteWidth, actualBodyHeight)
+                  ctx.clip()
+                  let startY = bodyTop
+                  if(noteBodyStyle === 3) {
+                    startY = bodyTop + actualBodyHeight - Math.ceil(actualBodyHeight / tileHeight) * tileHeight
+                  } else if(noteBodyStyle === 4) {
+                    startY = bodyTop + (actualBodyHeight % tileHeight) / 2 - tileHeight
+                  }
+                  for(let y = startY; y < bodyTop + actualBodyHeight; y += tileHeight) {
+                    ctx.drawImage(lnBodyImage, columnX, y, noteWidth, tileHeight)
+                  }
+                } else {
+                  ctx.drawImage(lnBodyImage, columnX, bodyTop, noteWidth, actualBodyHeight)
+                }
+              }
+              ctx.restore()
+            }
+            if(lnCapImage && capHeight > 0) {
+              ctx.save()
+              ctx.globalAlpha *= missedAlpha
+              ctx.drawImage(
+                lnCapImage,
+                columnX,
+                playableHeight - (capDifference * playableHeight / screenTime) - capHeight / 2,
+                noteWidth,
+                capHeight
+              )
+              ctx.restore()
+            }
+            if(lnHeadImage && headHeight > 0) {
+              const headY = this.isHoldFrozen(note, difference)
+                ? playableHeight - headHeight / 2
+                : timeY - headHeight / 2
+              ctx.save()
+              ctx.globalAlpha *= missedAlpha
+              if(this.skinData.rotate && this.skinData.rotate[this.keyMode]) {
+                ctx.translate(columnX + noteWidth / 2, headY + headHeight / 2)
+                ctx.rotate(this.skinData.rotate[this.keyMode][column])
+                ctx.translate(-columnX - noteWidth / 2, -headY - headHeight / 2)
+              }
+              ctx.drawImage(lnHeadImage, columnX, headY, noteWidth, headHeight)
+              ctx.restore()
+            }
+          } else {
+            if(!noteImage || !noteImage.width || !noteImage.height) continue
+            const noteHeight = noteHeightScale * (noteImage.height / noteImage.width)
+            const noteStartY = timeY - noteHeight / 2
+            ctx.save()
+            if(this.skinData.rotate && this.skinData.rotate[this.keyMode]) {
+              ctx.translate(columnX + noteWidth / 2, noteStartY + noteHeight / 2)
+              ctx.rotate(this.skinData.rotate[this.keyMode][column])
+              ctx.translate(-columnX - noteWidth / 2, -noteStartY - noteHeight / 2)
+            }
+            ctx.drawImage(noteImage, columnX, noteStartY, noteWidth, noteHeight)
+            ctx.restore()
           }
         }
       }
@@ -1125,6 +2055,7 @@ export default {
     },
     getOffsetColor(offset) {
       let x = this.getJudgement(offset)
+      if(x == null) return 'rgba(222, 173, 80, 1)'
       if(x < 2) return 'rgba(46, 187, 230, 1)'
       if(x < 4) return 'rgba(83, 232, 10, 1)'
       return 'rgba(222, 173, 80, 1)'
@@ -1205,47 +2136,62 @@ export default {
       }
     },
     getFirstActiveNote(queue) {
+      if(!queue) return null
       for(let i = 0; i < queue.length; i++) {
-        let note = queue.peekAt(i)
-        if(!note.missed) {
+        const note = queue.peekAt(i)
+        if(note && !note.completed) {
           return note
         }
       }
       return null
     },
     checkMisses() {
-      let now = this.getNow()
-      let lateTimingWindow = this.getTimingWindow(4)
-      for(let queue of this.notes) {
-        let processed = false
-        while(processed != true) {
-          let note = this.getFirstActiveNote(queue)
-          note != null && ((note.objectName == 'longnote' && now - this.playStartTime - note.endTime >= lateTimingWindow) || now - this.playStartTime - note.startTime >= lateTimingWindow) && note.missed != true
-          if(note == null) { // Empty
-            processed = true
-          } else if(note.objectName == 'longnote') { // Missed Longnote
-            if(now - this.playStartTime - note.startTime >= lateTimingWindow && !note.pressed) { // Missed start
+      const now = this.getNow()
+      const relative = now - this.playStartTime
+      const mehWindow = this.getTimingWindow(4)
+      const tailAutoMissWindow = mehWindow * 1.5
+      for(let column = 0; column < this.notes.length; column++) {
+        const queue = this.notes[column]
+        if(!queue) continue
+        let guard = 0
+        while(queue.length > 0 && guard++ < 1000) {
+          const note = queue.peekFront()
+          if(!note || note.completed) {
+            queue.shift()
+            continue
+          }
+          if(note.objectName === 'longnote') {
+            let changed = false
+            if(!note.headJudged && relative - note.startTime > mehWindow) {
+              note.headJudged = true
+              note.headJudgement = 5
+              note.headMissed = true
               note.missed = true
-              this.lastHitTime = now
-              this.lastJudgement = 5
-              this.breakCombo()
-            } else if(note.pressed && now - this.playStartTime - note.endTime >= lateTimingWindow) { // Missed end
-              queue.shift()
-              this.lastHitTime = now
-              this.lastJudgement = 5
-              this.breakCombo()
-            } else {
-              processed = true
+              this.recordBasicJudgement(column, 5, -mehWindow, now, { effect: false, pushOffset: false })
+              changed = true
             }
-          } else { // Missed Normal note
-            if(now - this.playStartTime - note.startTime >= lateTimingWindow) {
-              queue.shift()
-              this.lastHitTime = now
-              this.lastJudgement = 5
-              this.breakCombo()
-            } else {
-              processed = true
+            if(!note.tailJudged && relative - note.endTime > tailAutoMissWindow) {
+              note.tailJudged = true
+              note.tailJudgement = 5
+              note.tailMissed = true
+              note.missed = true
+              this.recordBasicJudgement(column, 5, -tailAutoMissWindow, now, { effect: false, pushOffset: false })
+              this.judgeHoldBody(note, false)
+              note.holding = false
+              note.pressed = false
+              note.completed = true
+              this.cleanupColumnQueue(column)
+              continue
             }
+            if(!changed) break
+            break
+          } else {
+            if(relative - note.startTime > mehWindow) {
+              queue.shift()
+              this.recordBasicJudgement(column, 5, -mehWindow, now, { effect: false, pushOffset: false })
+              continue
+            }
+            break
           }
         }
       }
@@ -1256,9 +2202,10 @@ export default {
       this.totalAccuracy += this.getAccuracy(0)
     },
     getAccuracy(judgement) {
+      // ManiaScoreProcessor.GetBaseScoreForResult: Perfect gives 305, Great gives 300.
       switch(judgement) {
         case 0:
-          return 300
+          return 305
         case 1:
           return 300
         case 2:
@@ -1272,32 +2219,36 @@ export default {
       }
       return 0
     },
-    getTimingWindow(judgement) {
-      switch(judgement) {
-        case 0:
-          return 17
-        case 1:
-          return 65 - this.timingWindows * 3
-        case 2:
-          return 98 - this.timingWindows * 3
-        case 3:
-          return 128 - this.timingWindows * 3
-        case 4:
-          return 152 - this.timingWindows * 3
-        case 5:
-          return 189 - this.timingWindows * 3
-      }
-      return 0
+    getDifficultyRange(overallDifficulty, min, mid, max) {
+      if(overallDifficulty > 5) return mid + (max - mid) * (overallDifficulty - 5) / 5
+      if(overallDifficulty < 5) return mid + (mid - min) * (overallDifficulty - 5) / 5
+      return mid
     },
-    getJudgement(timing) {
-      if(timing <= -this.getTimingWindow(4))
-        return 5
-      let absTiming = Math.abs(timing)
+    getTimingWindow(judgement) {
+      // osu.Game.Rulesets.Mania/Scoring/ManiaHitWindows.cs
+      const ranges = [
+        [22.4, 19.4, 13.9], // Perfect
+        [64, 49, 34],       // Great
+        [97, 82, 67],       // Good
+        [127, 112, 97],     // Ok
+        [151, 136, 121],    // Meh
+        [188, 173, 158],    // Miss
+      ]
+      const range = ranges[judgement]
+      if(!range) return 0
+      let od = Number(this.timingWindows)
+      if(!Number.isFinite(od)) od = 0
+      od = Math.max(0, Math.min(10, od))
+      return Math.floor(this.getDifficultyRange(od, range[0], range[1], range[2])) + 0.5
+    },
+    getJudgement(timing, multiplier = 1) {
+      const absTiming = Math.abs(timing)
       for(let i = 0; i < 6; i++) {
-        if(absTiming <= this.getTimingWindow(i)) {
+        if(absTiming <= this.getTimingWindow(i) * multiplier) {
           return i
         }
       }
+      return null
     },
     clearNotes() {
       for(var queue of this.notes) {
@@ -1357,7 +2308,8 @@ export default {
       } else {
         this.backgroundImage = null
       }
-      this.timingWindows = event.detail.timingWindows
+      const timingWindows = Number(event.detail.timingWindows)
+      this.timingWindows = Number.isFinite(timingWindows) ? timingWindows : 0
       this.songRate = event.detail.songRate
       this.length = event.detail.beatmap.length * 1000 / this.songRate
       this.notes = []
@@ -1554,6 +2506,8 @@ export default {
 
       if(Object.prototype.hasOwnProperty.call(info.skins, requestedSkin)) {
         releaseLoadedImportedSkin()
+        this.importedBaseSkinId = null
+        this.importedBaseControls = null
         this.loadBuiltInSkin(requestedSkin)
         return
       }
@@ -1725,10 +2679,12 @@ export default {
       if(!runtime || !runtime.manifest || !this.skinData) return
       const manifest = runtime.manifest
       const assets = runtime.assets || {}
+      const skinData = this.skinData
+      skinData.manifest = manifest
       const mode = manifest.modes && manifest.modes[this.keyMode]
       const modeAssets = mode && mode.assets ? mode.assets : {}
-      const modeConfig = mode && mode.config ? mode.config : {}
-      const skinData = this.skinData
+      const modeConfig = mode && mode.config ? mode.config : this.getDefaultImportedConfig(this.keyMode)
+      const disabled = modeAssets.disabled || {}
 
       const imageFor = (assetId) => {
         if(!assetId) return null
@@ -1755,6 +2711,12 @@ export default {
       const importedTails = Array.isArray(modeAssets.lnTails) ? modeAssets.lnTails : []
       const importedReceptors = Array.isArray(modeAssets.receptors) ? modeAssets.receptors : []
       const importedReceptorsDown = Array.isArray(modeAssets.receptorDowns) ? modeAssets.receptorDowns : []
+      const disabledNotes = Array.isArray(disabled.notes) ? disabled.notes : []
+      const disabledHeads = Array.isArray(disabled.noteHeads) ? disabled.noteHeads : []
+      const disabledBodies = Array.isArray(disabled.lnBodies) ? disabled.lnBodies : []
+      const disabledTails = Array.isArray(disabled.lnTails) ? disabled.lnTails : []
+      const disabledReceptors = Array.isArray(disabled.receptors) ? disabled.receptors : []
+      const disabledReceptorsDown = Array.isArray(disabled.receptorDowns) ? disabled.receptorDowns : []
 
       const columns = Math.max(1, this.keyMode)
       const noteImages = []
@@ -1770,18 +2732,24 @@ export default {
         const importedTail = imageFor(importedTails[i])
         const importedReceptor = imageFor(importedReceptors[i])
         const importedReceptorDown = imageFor(importedReceptorsDown[i])
-        const baseNote = fallbackAt(baseNoteImages, i)
-        const baseBody = fallbackAt(baseLnBodies, i)
-        const baseCap = fallbackAt(baseLnCaps, i)
-        const baseReceptor = fallbackAt(baseReceptors, i)
-        const baseReceptorDown = fallbackAt(baseReceptorDowns, i)
+        const noteDisabled = !!disabledNotes[i]
+        const headDisabled = !!disabledHeads[i]
+        const bodyDisabled = !!disabledBodies[i]
+        const tailDisabled = !!disabledTails[i]
+        const receptorDisabled = !!disabledReceptors[i]
+        const receptorDownDisabled = !!disabledReceptorsDown[i]
+        const baseNote = noteDisabled ? null : fallbackAt(baseNoteImages, i)
+        const baseBody = (bodyDisabled || noteDisabled) ? null : fallbackAt(baseLnBodies, i)
+        const baseCap = (tailDisabled || noteDisabled) ? null : fallbackAt(baseLnCaps, i)
+        const baseReceptor = receptorDisabled ? null : fallbackAt(baseReceptors, i)
+        const baseReceptorDown = (receptorDownDisabled || receptorDisabled) ? null : fallbackAt(baseReceptorDowns, i)
 
         const note = importedNote || baseNote
-        const head = importedHead || importedNote || baseNote
+        const head = importedHead || importedNote || (headDisabled ? null : baseNote)
         const tail = importedTail || importedHead || importedNote || baseCap || baseNote
         const body = importedBody || baseBody || note
         const receptor = importedReceptor || baseReceptor
-        const receptorDown = importedReceptorDown || baseReceptorDown || receptor
+        const receptorDown = importedReceptorDown || baseReceptorDown || ((receptorDownDisabled || receptorDisabled) ? null : receptor)
 
         noteImages.push(note)
         lnHeadImages.push(head)
@@ -1800,39 +2768,94 @@ export default {
 
       const buildLighting = (type) => {
         const spec = modeAssets[type] || {}
-        const frames = Array.isArray(spec.frames)
-          ? spec.frames.map(imageFor).filter(Boolean)
-          : []
+        const specDisabled = !!spec.disabled || !!disabled[type]
+        const explicit = !!spec.explicit
+        const frames = (specDisabled || (explicit && !(Array.isArray(spec.frames) && spec.frames.length > 0)))
+          ? []
+          : (Array.isArray(spec.frames) ? spec.frames.map(imageFor).filter(Boolean) : [])
         const fps = Number(modeConfig.lightFramePerSecond)
         return {
           frames,
-          disabled: !!spec.disabled,
+          disabled: specDisabled,
+          explicit,
           widths: Array.isArray(spec.widths) ? spec.widths : [],
+          scales: Array.isArray(spec.scales)
+            ? spec.scales
+            : (type === 'lightingN' ? modeConfig.explosionScales : modeConfig.holdNoteLightScales),
           columnWidths: Array.isArray(modeConfig.columnWidths) ? modeConfig.columnWidths : [],
-          fps: Number.isFinite(fps) && fps > 0 ? fps : 48,
+          fps: Number.isFinite(fps) && fps > 0 ? fps : 60,
+          frameLength: Number(spec.frameLength) > 0
+            ? Number(spec.frameLength)
+            : (frames.length > 0 ? Math.max(1000 / 60, 170 / frames.length) : 1000 / 60),
         }
       }
       skinData.lightingN = buildLighting('lightingN')
       skinData.lightingL = buildLighting('lightingL')
 
-      skinData.stageLeftImage = imageFor(modeAssets.stageLeft)
-      skinData.stageRightImage = imageFor(modeAssets.stageRight)
-      skinData.stageBottomImage = imageFor(modeAssets.stageBottom)
-      skinData.stageLightImage = imageFor(modeAssets.stageLight)
-      const importedHint = imageFor(modeAssets.stageHint)
+      const stageLeftDisabled = !!(modeAssets.stageLeftDisabled || disabled.stageLeft)
+      const stageRightDisabled = !!(modeAssets.stageRightDisabled || disabled.stageRight)
+      const stageBottomDisabled = !!(modeAssets.stageBottomDisabled || disabled.stageBottom)
+      const stageLightDisabled = !!(modeAssets.stageLightDisabled || disabled.stageLight)
+      skinData.stageLeftDisabled = stageLeftDisabled
+      skinData.stageRightDisabled = stageRightDisabled
+      skinData.stageBottomDisabled = stageBottomDisabled
+      skinData.stageLightDisabled = stageLightDisabled
+      skinData.stageLeftImage = stageLeftDisabled ? null : imageFor(modeAssets.stageLeft)
+      skinData.stageRightImage = stageRightDisabled ? null : imageFor(modeAssets.stageRight)
+      let stageBottomFrames = []
+      if(!stageBottomDisabled) {
+        const frameIds = Array.isArray(modeAssets.stageBottomFrames) && modeAssets.stageBottomFrames.length > 0
+          ? modeAssets.stageBottomFrames
+          : (modeAssets.stageBottom ? [modeAssets.stageBottom] : [])
+        stageBottomFrames = frameIds.map(imageFor).filter(Boolean)
+      }
+      if(modeAssets.stageBottomExplicit && stageBottomFrames.length === 0) {
+        skinData.stageBottomDisabled = true
+      }
+      skinData.stageBottomFrames = stageBottomFrames
+      skinData.stageBottomImage = stageBottomFrames.length > 0 ? stageBottomFrames[0] : null
+      let stageLightFrames = []
+      if(!stageLightDisabled) {
+        const frameIds = Array.isArray(modeAssets.stageLightFrames) && modeAssets.stageLightFrames.length > 0
+          ? modeAssets.stageLightFrames
+          : (modeAssets.stageLight ? [modeAssets.stageLight] : [])
+        stageLightFrames = frameIds.map(imageFor).filter(Boolean)
+      }
+      if(modeAssets.stageLightExplicit && stageLightFrames.length === 0) {
+        skinData.stageLightDisabled = true
+      }
+      skinData.stageLightFrames = stageLightFrames
+      skinData.stageLightImage = stageLightFrames.length > 0 ? stageLightFrames[0] : null
+
+      const hintDisabled = !!(modeAssets.stageHintDisabled || disabled.stageHint)
+      const importedHint = hintDisabled ? null : imageFor(modeAssets.stageHint)
+      skinData.hintDisabled = hintDisabled
       if(importedHint) {
         skinData.hintImage = importedHint
         skinData.hintAspect = true
+      } else if(hintDisabled) {
+        skinData.hintImage = null
+        skinData.hintAspect = false
+      } else if(modeAssets.stageHintExplicit) {
+        skinData.hintImage = null
+        skinData.hintAspect = false
       }
 
       const judgementLabels = ['300g', '300', '200', '100', '50', '0']
       const baseJudgements = Array.isArray(skinData.judgementImages) ? skinData.judgementImages.slice() : []
       const judgementImages = baseJudgements.slice(0, 6)
-      while(judgementImages.length < 6) judgementImages.push(baseJudgements[0])
+      while(judgementImages.length < 6) judgementImages.push(baseJudgements[0] || null)
+      const modeJudgements = modeAssets.judgements || manifest.judgements || {}
+      const modeJudgementDisabled = modeAssets.judgementDisabled || manifest.judgementDisabled || {}
+      const disabledJudgements = disabled.judgements || {}
       for(let i = 0; i < judgementLabels.length; i++) {
         const label = judgementLabels[i]
-        const importedJudgement = imageFor(manifest.judgements && manifest.judgements[label])
+        const isDisabled = !!(modeJudgementDisabled[label] || disabledJudgements[label] || (manifest.judgementDisabled && manifest.judgementDisabled[label]))
+        const importedJudgement = isDisabled
+          ? null
+          : imageFor(modeJudgements[label] || (manifest.judgements && manifest.judgements[label]))
         if(importedJudgement) judgementImages[i] = importedJudgement
+        else if(isDisabled) judgementImages[i] = null
       }
       skinData.judgementImages = judgementImages
 
@@ -1845,14 +2868,33 @@ export default {
         skinData.comboUseImages = false
         skinData.comboGlyphs = null
         skinData.comboCommonHeight = 0
-        skinData.comboOverlap = 0
+        skinData.comboOverlap = Number(manifest.combo && manifest.combo.overlap) || 0
       }
 
+      if(this.importedBaseSkinId !== manifest.id) {
+        this.importedBaseSkinId = manifest.id
+        this.importedBaseControls = {
+          columnSize: this.columnSize,
+          hitPosition: this.hitPosition,
+          comboPosition: this.comboPosition,
+          comboSize: this.comboSize,
+          judgementPosition: this.judgementPosition,
+          judgementSize: this.judgementSize,
+          judgementBounce: this.judgementBounce,
+          effectSize: this.effectSize,
+        }
+      }
+
+      skinData.config = modeConfig
+      skinData.importedConfig = modeConfig
+      skinData.modeAssets = modeAssets
+      skinData.disabled = disabled
       skinData.imported = true
       skinData.importedSkinId = manifest.id
     },
     loadKeyMode() {
       this.keysDown = []
+      this.lightStates = []
       for(let i = 0; i < this.keyMode; i++) {
         this.keysDown.push(false)
       }
@@ -1869,6 +2911,14 @@ export default {
     releaseLoadedImportedSkin()
     removeEventListener('keydown', this.processKeyDown)
     removeEventListener('keyup', this.processKeyUp)
+    if(this._onWindowResize) {
+      window.removeEventListener('resize', this._onWindowResize)
+      this._onWindowResize = null
+    }
+    if(this._resizeObserver) {
+      this._resizeObserver.disconnect()
+      this._resizeObserver = null
+    }
 
     clearInterval(this.gameLoopInterval)
     if(this.startSongTimeout != null) {

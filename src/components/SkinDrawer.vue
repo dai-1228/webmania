@@ -3,6 +3,7 @@
     <v-row class="my-0 mx-4">
       <v-select
         :items="skinItems"
+        :menu-props="{ maxHeight: 500 }"
         item-text="label"
         item-value="value"
         v-model="computedSkin"
@@ -280,7 +281,7 @@ export default {
           label: this.$t('options.skin.importedTag') + ' ' + skin.name + author,
         }
       })
-      return builtInSkins.concat(importedSkins)
+      return importedSkins.concat(builtInSkins)
     },
     selectedImportedSkin() {
       return this.importedSkins.find((skin) => skin.id === this.skin) || null

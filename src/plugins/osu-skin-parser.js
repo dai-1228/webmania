@@ -7,18 +7,46 @@ const HIT_LABELS = ['300g', '300', '200', '100', '50', '0']
 const JUNK_SEGMENTS = ['backup', 'old', 'origin_saved', 'origin', 'new folder', 'psd', '__macosx', 'mods', 'copy']
 const EXT_PRIORITY = { png: 0, gif: 1, webp: 2, jpg: 3, jpeg: 4, bmp: 5 }
 
-// Default note/key column layout from the osu!mania skinning docs.
-const DEFAULT_KEY_LAYOUT = {
-  1: ['S'],
-  2: ['1', '1'],
-  3: ['1', 'S', '1'],
-  4: ['1', '2', '2', '1'],
-  5: ['1', '2', 'S', '2', '1'],
-  6: ['1', '2', '1', '1', '2', '1'],
-  7: ['1', '2', '1', 'S', '1', '2', '1'],
-  8: ['1', '2', '1', '2', '2', '1', '2', '1'],
-  9: ['1', '2', '1', '2', 'S', '2', '1', '2', '1'],
-  10: ['1', '2', '1', '2', 'S', 'S', '2', '1', '2', '1'],
+const STABLE_MAGIC_SCALE_FACTOR = 1.6
+const DEFAULT_COLUMN_SIZE = 48 // 30 * 1.6
+const LATEST_SKIN_VERSION = 2.7
+const DEFAULT_HIT_POSITION = 124.8 // (480 - 402) * 1.6
+const DEFAULT_LIGHT_POSITION = 107.2 // (480 - 413) * 1.6
+const DEFAULT_COMBO_POSITION = 177.6 // 111 * 1.6
+const DEFAULT_SCORE_POSITION = 480 // 300 * 1.6
+
+const KNOWN_SECTIONS = {
+  General: 'General',
+  Editor: 'Editor',
+  Metadata: 'Metadata',
+  Difficulty: 'Difficulty',
+  Events: 'Events',
+  TimingPoints: 'TimingPoints',
+  Colours: 'Colours',
+  HitObjects: 'HitObjects',
+  Variables: 'Variables',
+  Fonts: 'Fonts',
+  CatchTheBeat: 'CatchTheBeat',
+  Mania: 'Mania',
+}
+
+const NOTE_BODY_STYLE_ENUM = {
+  Stretch: 0,
+  RepeatTop: 2,
+  RepeatBottom: 3,
+  RepeatTopAndBottom: 4,
+}
+
+const SPECIAL_STYLE_ENUM = {
+  None: 0,
+  Left: 1,
+  Right: 2,
+}
+
+const COMBO_BURST_STYLE_ENUM = {
+  Left: 0,
+  Right: 1,
+  Both: 2,
 }
 
 function createError(code, cause) {
@@ -62,111 +90,480 @@ function decodeText(bytes) {
   return text
 }
 
-function parseNumber(value, fallback) {
-  if (value == null) return fallback
-  const num = Number(String(value).trim())
-  return Number.isFinite(num) ? num : fallback
+function cleanFloat(value) {
+  if (!Number.isFinite(value)) return 0
+  const cleaned = Number(value.toPrecision(12))
+  return Object.is(cleaned, -0) ? 0 : cleaned
 }
 
-function parseNumberList(value) {
-  if (value == null) return []
-  return String(value)
-    .split(',')
-    .map((part) => parseNumber(part, null))
-    .filter((num) => num != null)
-}
-
-function parseIni(text) {
-  const sections = []
-  let current = { name: '', entries: {} }
-  sections.push(current)
-  const lines = text.replace(/\r/g, '').split('\n')
-  for (const rawLine of lines) {
-    let line = rawLine.trim()
-    if (!line) continue
-    if (line.startsWith('//') || line.startsWith(';') || line.startsWith('#')) continue
-    if (line.startsWith('[') && line.indexOf(']') > 0) {
-      const end = line.indexOf(']')
-      const name = line.slice(1, end).trim().toLowerCase()
-      current = { name, entries: {} }
-      sections.push(current)
-      continue
-    }
-    const colon = line.indexOf(':')
-    if (colon <= 0) continue
-    const key = line.slice(0, colon).trim().toLowerCase()
-    if (!key) continue
-    let value = line.slice(colon + 1)
-    const comment = value.indexOf('//')
-    if (comment >= 0) value = value.slice(0, comment)
-    value = value.trim()
-    if (value.length >= 2) {
-      const first = value[0]
-      const last = value[value.length - 1]
-      if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
-        value = value.slice(1, -1).trim()
-      }
-    }
-    current.entries[key] = value
+// Matches .NET float.Parse / TryParse with NumberStyles.Float and invariant culture.
+function parseFloatStrict(value) {
+  if (value == null) return null
+  const text = String(value).trim()
+  if (!text) return null
+  if (!/^[+-]?(?:(?:\d+(?:\.\d*)?)|(?:\.\d+))(?:[eE][+-]?\d+)?$/.test(text)) {
+    return null
   }
-  return sections
+  const num = Number(text)
+  return Number.isFinite(num) ? cleanFloat(num) : null
 }
 
-function parseManiaConfig(entries, keys) {
+// Matches .NET int.Parse / TryParse with invariant culture.
+function parseIntStrict(value) {
+  if (value == null) return null
+  const text = String(value).trim()
+  if (!/^[+-]?\d+$/.test(text)) return null
+  const num = Number(text)
+  if (!Number.isSafeInteger(num) || num < -2147483648 || num > 2147483647) return null
+  return num
+}
+
+function parseByteStrict(value) {
+  if (value == null) return null
+  const text = String(value).trim()
+  if (!/^[+-]?\d+$/.test(text)) return null
+  const num = Number(text)
+  if (!Number.isInteger(num) || num < 0 || num > 255) return null
+  return num
+}
+
+function parseColourValue(value, allowAlpha) {
+  const parts = String(value).split(',')
+  if (parts.length !== 3 && parts.length !== 4) return null
+  const r = parseByteStrict(parts[0])
+  const g = parseByteStrict(parts[1])
+  const b = parseByteStrict(parts[2])
+  if (r == null || g == null || b == null) return null
+  let a = 255
+  if (allowAlpha && parts.length === 4) {
+    a = parseByteStrict(parts[3])
+    if (a == null) return null
+  }
+  return [r, g, b, a]
+}
+
+function isComboColourKey(key) {
+  if (!key.startsWith('Combo')) return false
+  const index = parseIntStrict(key.slice(5))
+  return index != null && index >= 1 && index <= 8
+}
+
+function parseEnumValue(value, enumMap) {
+  if (Object.prototype.hasOwnProperty.call(enumMap, value)) return enumMap[value]
+  if (/^[+-]?\d+$/.test(value)) {
+    const num = parseIntStrict(value)
+    if (num != null) return num
+  }
+  return null
+}
+
+function splitKeyVal(line) {
+  const text = String(line)
+  const index = text.indexOf(':')
+  let key = index >= 0 ? text.slice(0, index).trim() : text.trim()
+  let value = index >= 0 ? text.slice(index + 1).trim() : ''
+  if (value.length >= 2) {
+    const first = value[0]
+    const last = value[value.length - 1]
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      value = value.slice(1, -1).trim()
+    }
+  }
+  if (!key) key = ''
+  return { key, value }
+}
+
+function isDisabledImageRef(value) {
+  if (value === undefined || value === null) return false
+  const trimmed = String(value).trim()
+  if (!trimmed) return true
+  return BLANK_REFS.includes(trimmed.toLowerCase())
+}
+
+function createManiaConfig(keys) {
   return {
     keys,
-    columnWidths: parseNumberList(entries['columnwidth']),
-    columnSpacings: parseNumberList(entries['columnspacing']),
-    columnLineWidths: parseNumberList(entries['columnlinewidth']),
-    lightingNWidths: parseNumberList(entries['lightingnwidth']),
-    lightingLWidths: parseNumberList(entries['lightinglwidth']),
-    lightFramePerSecond: parseNumber(entries['lightframepersecond'], null),
-    columnStart: parseNumber(entries['columnstart'], null),
-    columnRight: parseNumber(entries['columnright'], null),
-    hitPosition: parseNumber(entries['hitposition'], null),
-    lightPosition: parseNumber(entries['lightposition'], null),
-    scorePosition: parseNumber(entries['scoreposition'], null),
-    comboPosition: parseNumber(entries['comboposition'], null),
-    judgementLine: parseNumber(entries['judgementline'], null),
-    specialStyle: parseNumber(entries['specialstyle'], null),
-    upsideDown: parseNumber(entries['upsidedown'], null),
-    keysUnderNotes: parseNumber(entries['keysundernotes'], null),
-    stageHint: Object.prototype.hasOwnProperty.call(entries, 'stagehint') ? entries['stagehint'] : undefined,
-    lightingN: Object.prototype.hasOwnProperty.call(entries, 'lightingn') ? entries['lightingn'] : undefined,
-    lightingL: Object.prototype.hasOwnProperty.call(entries, 'lightingl') ? entries['lightingl'] : undefined,
+    columnWidths: new Array(keys).fill(DEFAULT_COLUMN_SIZE),
+    columnSpacings: new Array(Math.max(0, keys - 1)).fill(0),
+    columnLineWidths: new Array(keys + 1).fill(2),
+    explosionWidths: new Array(keys).fill(0),
+    holdNoteLightWidths: new Array(keys).fill(0),
+    widthForNoteHeightScale: 0,
+    hitPosition: DEFAULT_HIT_POSITION,
+    lightPosition: DEFAULT_LIGHT_POSITION,
+    comboPosition: DEFAULT_COMBO_POSITION,
+    scorePosition: DEFAULT_SCORE_POSITION,
+    barlineHeight: 1.2,
+    showJudgementLine: true,
+    keysUnderNotes: false,
+    lightFramePerSecond: 60,
+    noteBodyStyle: null,
+    specialStyle: null,
+    columnStart: 136,
+    columnRight: 19,
+    upsideDown: false,
+    separateScore: true,
+    splitStages: false,
+    stageSeparation: 40,
+    comboBurstStyle: null,
+    imageLookups: {},
+    customColours: {},
+    flipSettings: {},
   }
 }
 
-function collectConfig(sections) {
-  const general = {}
-  const fonts = {}
-  const maniaEntries = {}
-  const hitOverrides = {}
-  for (const section of sections) {
-    if (section.name === 'general') {
-      Object.assign(general, section.entries)
-    } else if (section.name === 'fonts') {
-      Object.assign(fonts, section.entries)
+function parseArrayValue(value, output, applyScaleFactor = true) {
+  const values = String(value).split(',')
+  for (let i = 0; i < values.length; i++) {
+    if (i >= output.length) break
+    let parsed = parseFloatStrict(values[i])
+    if (parsed == null) parsed = 0
+    if (applyScaleFactor) parsed *= STABLE_MAGIC_SCALE_FACTOR
+    output[i] = cleanFloat(parsed)
+  }
+}
+
+function applyManiaLine(config, line) {
+  const pair = splitKeyVal(line)
+  const key = pair.key
+  const value = pair.value
+
+  if (key === 'ColumnLineWidth') {
+    parseArrayValue(value, config.columnLineWidths, false)
+    return
+  }
+  if (key === 'ColumnSpacing') {
+    parseArrayValue(value, config.columnSpacings, true)
+    return
+  }
+  if (key === 'ColumnWidth') {
+    parseArrayValue(value, config.columnWidths, true)
+    return
+  }
+  if (key === 'LightingNWidth') {
+    parseArrayValue(value, config.explosionWidths, true)
+    return
+  }
+  if (key === 'LightingLWidth') {
+    parseArrayValue(value, config.holdNoteLightWidths, true)
+    return
+  }
+  if (key === 'BarlineHeight') {
+    const parsed = parseFloatStrict(value)
+    if (parsed == null) return
+    config.barlineHeight = parsed
+    return
+  }
+  if (key === 'HitPosition') {
+    const parsed = parseFloatStrict(value)
+    if (parsed == null) return
+    config.hitPosition = cleanFloat((480 - Math.min(480, Math.max(240, parsed))) * STABLE_MAGIC_SCALE_FACTOR)
+    return
+  }
+  if (key === 'LightPosition') {
+    const parsed = parseFloatStrict(value)
+    if (parsed == null) return
+    config.lightPosition = cleanFloat((480 - parsed) * STABLE_MAGIC_SCALE_FACTOR)
+    return
+  }
+  if (key === 'ComboPosition') {
+    const parsed = parseFloatStrict(value)
+    if (parsed == null) return
+    config.comboPosition = cleanFloat(parsed * STABLE_MAGIC_SCALE_FACTOR)
+    return
+  }
+  if (key === 'ScorePosition') {
+    const parsed = parseFloatStrict(value)
+    if (parsed == null) return
+    config.scorePosition = cleanFloat(parsed * STABLE_MAGIC_SCALE_FACTOR)
+    return
+  }
+  if (key === 'JudgementLine') {
+    config.showJudgementLine = value === '1'
+    return
+  }
+  if (key === 'KeysUnderNotes') {
+    config.keysUnderNotes = value === '1'
+    return
+  }
+  if (key === 'NoteBodyStyle') {
+    const parsed = parseEnumValue(value, NOTE_BODY_STYLE_ENUM)
+    if (parsed != null) config.noteBodyStyle = parsed
+    return
+  }
+  if (key === 'WidthForNoteHeightScale') {
+    const parsed = parseFloatStrict(value)
+    if (parsed == null) return
+    config.widthForNoteHeightScale = cleanFloat(parsed * STABLE_MAGIC_SCALE_FACTOR)
+    return
+  }
+  if (key === 'LightFramePerSecond') {
+    const parsed = parseIntStrict(value)
+    if (parsed == null) return
+    config.lightFramePerSecond = parsed > 0 ? parsed : 24
+    return
+  }
+  if (key === 'SpecialStyle') {
+    const parsed = parseEnumValue(value, SPECIAL_STYLE_ENUM)
+    if (parsed != null) config.specialStyle = parsed
+    return
+  }
+  if (key === 'ColumnStart') {
+    const parsed = parseFloatStrict(value)
+    if (parsed == null) return
+    config.columnStart = parsed
+    return
+  }
+  if (key === 'ColumnRight') {
+    const parsed = parseFloatStrict(value)
+    if (parsed == null) return
+    config.columnRight = parsed
+    return
+  }
+  if (key === 'UpsideDown') {
+    config.upsideDown = value === '1'
+    return
+  }
+  if (key === 'SeparateScore') {
+    config.separateScore = value === '1'
+    return
+  }
+  if (key === 'SplitStages') {
+    config.splitStages = value === '1'
+    return
+  }
+  if (key === 'StageSeparation') {
+    const parsed = parseFloatStrict(value)
+    if (parsed == null) return
+    config.stageSeparation = parsed
+    return
+  }
+  if (key === 'ComboBurstStyle') {
+    const parsed = parseEnumValue(value, COMBO_BURST_STYLE_ENUM)
+    if (parsed != null) config.comboBurstStyle = parsed
+    return
+  }
+  if (key.startsWith('Colour')) {
+    const colour = parseColourValue(value, true)
+    if (!colour) return
+    if (isComboColourKey(key)) return
+    config.customColours[key] = colour
+    return
+  }
+  if (
+    key.startsWith('NoteImage') ||
+    key.startsWith('KeyImage') ||
+    key.startsWith('Hit') ||
+    key.startsWith('Stage') ||
+    key.startsWith('Lighting') ||
+    key === 'WarningArrow'
+  ) {
+    config.imageLookups[key] = value
+    return
+  }
+  if (key.startsWith('KeyFlipWhenUpsideDown') || key.startsWith('NoteFlipWhenUpsideDown')) {
+    config.flipSettings[key] = value
+  }
+}
+
+function parseSkinIni(text) {
+  const general = {
+    name: null,
+    author: null,
+    versionRaw: '',
+    version: LATEST_SKIN_VERSION,
+  }
+  const configDictionary = {}
+  const globalColours = {}
+  const comboColours = []
+  const maniaConfigs = []
+  const maniaByKeys = new Map()
+  const addedKeys = new Set()
+  let pendingLines = []
+  let currentConfig = null
+
+  const handleGlobalColour = (line, allowAlpha) => {
+    const pair = splitKeyVal(line)
+    const colour = parseColourValue(pair.value, allowAlpha)
+    if (!colour) return
+    if (isComboColourKey(pair.key)) {
+      comboColours.push(colour)
+    } else {
+      globalColours[pair.key] = colour
     }
-    for (const label of HIT_LABELS) {
-      const value = section.entries['hit' + label]
-      if (value != null && String(value).trim() !== '' && hitOverrides[label] == null) {
-        hitOverrides[label] = String(value).trim()
+  }
+
+  const flushPendingLines = () => {
+    if (!currentConfig) {
+      pendingLines = []
+      return
+    }
+    const lines = pendingLines
+    pendingLines = []
+    for (const pendingLine of lines) {
+      try {
+        applyManiaLine(currentConfig, pendingLine)
+      } catch (err) {
+        void err
       }
     }
-    if (section.name === 'mania') {
-      const keys = parseInt(section.entries['keys'], 10)
-      if (!Number.isFinite(keys) || keys <= 0) continue
-      if (!maniaEntries[keys]) maniaEntries[keys] = {}
-      Object.assign(maniaEntries[keys], section.entries)
+  }
+
+  const lines = String(text).split(/\r\n|\n|\r/)
+  let section = 'General'
+  for (const rawLine of lines) {
+    if (/^\s*$/.test(rawLine)) continue
+    if (rawLine.trimStart().startsWith('//')) continue
+    let line = rawLine
+    if (section !== 'Metadata') {
+      const commentIndex = line.indexOf('//')
+      if (commentIndex > 0) line = line.slice(0, commentIndex)
+    }
+    line = line.replace(/\s+$/, '')
+    if (line.startsWith('[') && line.endsWith(']')) {
+      const sectionName = line.slice(1, -1).trim()
+      section = KNOWN_SECTIONS[sectionName] || 'General'
+      pendingLines = []
+      currentConfig = null
+      continue
+    }
+
+    const pair = splitKeyVal(line)
+    // LegacySkinDecoder handling (general, fonts, colours and config dictionary).
+    if (section !== 'Colours') {
+      let handled = false
+      if (section === 'General') {
+        if (pair.key === 'Name') {
+          general.name = pair.value
+          handled = true
+        } else if (pair.key === 'Author') {
+          general.author = pair.value
+          handled = true
+        } else if (pair.key === 'Version') {
+          if (pair.value === 'latest') {
+            general.version = LATEST_SKIN_VERSION
+            general.versionRaw = 'latest'
+          } else if (/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(pair.value)) {
+            const parsed = Number(pair.value)
+            if (Number.isFinite(parsed)) {
+              general.version = cleanFloat(parsed)
+              general.versionRaw = pair.value
+            }
+          }
+          handled = true
+        }
+      } else if (section === 'CatchTheBeat') {
+        handleGlobalColour(line, true)
+        handled = true
+      }
+      if (!handled && pair.key) {
+        configDictionary[pair.key] = pair.value
+      }
+    } else {
+      handleGlobalColour(line, false)
+    }
+
+    // LegacyManiaSkinDecoder handling.
+    if (section === 'Mania') {
+      if (pair.key === 'Keys') {
+        const keys = parseIntStrict(pair.value)
+        if (keys == null || keys < 1 || keys > 1000) continue
+        const config = createManiaConfig(keys)
+        currentConfig = config
+        if (!addedKeys.has(keys)) {
+          addedKeys.add(keys)
+          maniaConfigs.push(config)
+          maniaByKeys.set(keys, config)
+        }
+        flushPendingLines()
+      } else {
+        pendingLines.push(line)
+        if (currentConfig) flushPendingLines()
+      }
     }
   }
-  const mania = {}
-  for (const key of Object.keys(maniaEntries)) {
-    const keys = parseInt(key, 10)
-    mania[keys] = parseManiaConfig(maniaEntries[keys], keys)
+
+  return {
+    general,
+    configDictionary,
+    globalColours,
+    comboColours,
+    maniaConfigs,
+    maniaByKeys,
   }
-  return { general, fonts, mania, maniaEntries, hitOverrides }
+}
+
+function serializeManiaConfig(config, version) {
+  const keys = config.keys
+  const minimumColumnWidth = config.columnWidths.length > 0 ? Math.min(...config.columnWidths) : DEFAULT_COLUMN_SIZE
+  const effectiveWidthForNoteHeightScale = config.widthForNoteHeightScale > 0
+    ? config.widthForNoteHeightScale
+    : minimumColumnWidth
+  const noteBodyStyle = config.noteBodyStyle != null
+    ? config.noteBodyStyle
+    : (version < 2.5 ? 0 : 3)
+  const explosionScales = []
+  const holdNoteLightScales = []
+  for (let i = 0; i < keys; i++) {
+    if (version < 2.5) {
+      explosionScales.push(1)
+      holdNoteLightScales.push(1)
+    } else {
+      const explosionWidth = config.explosionWidths[i] || 0
+      const holdLightWidth = config.holdNoteLightWidths[i] || 0
+      explosionScales.push(explosionWidth !== 0 ? cleanFloat(explosionWidth / DEFAULT_COLUMN_SIZE) : cleanFloat(config.columnWidths[i] / DEFAULT_COLUMN_SIZE))
+      holdNoteLightScales.push(holdLightWidth !== 0 ? cleanFloat(holdLightWidth / DEFAULT_COLUMN_SIZE) : cleanFloat(config.columnWidths[i] / DEFAULT_COLUMN_SIZE))
+    }
+  }
+  const leftColumnSpacings = []
+  const rightColumnSpacings = []
+  for (let i = 0; i < keys; i++) {
+    leftColumnSpacings.push(i === 0 ? 0 : cleanFloat((config.columnSpacings[i - 1] || 0) / 2))
+    rightColumnSpacings.push(i === keys - 1 ? 0 : cleanFloat((config.columnSpacings[i] || 0) / 2))
+  }
+  const colours = {}
+  for (const colourKey of Object.keys(config.customColours)) {
+    colours[colourKey] = config.customColours[colourKey].slice()
+  }
+  return {
+    version,
+    keys,
+    columnWidths: config.columnWidths.slice(),
+    columnSpacings: config.columnSpacings.slice(),
+    columnLineWidths: config.columnLineWidths.slice(),
+    leftColumnSpacings,
+    rightColumnSpacings,
+    minimumColumnWidth,
+    widthForNoteHeightScale: config.widthForNoteHeightScale,
+    effectiveWidthForNoteHeightScale,
+    lightingNWidths: config.explosionWidths.slice(),
+    lightingLWidths: config.holdNoteLightWidths.slice(),
+    explosionWidths: config.explosionWidths.slice(),
+    holdNoteLightWidths: config.holdNoteLightWidths.slice(),
+    explosionScales,
+    holdNoteLightScales,
+    lightFramePerSecond: config.lightFramePerSecond,
+    columnStart: config.columnStart,
+    columnRight: config.columnRight,
+    hitPosition: config.hitPosition,
+    lightPosition: config.lightPosition,
+    scorePosition: config.scorePosition,
+    comboPosition: config.comboPosition,
+    judgementLine: config.showJudgementLine,
+    showJudgementLine: config.showJudgementLine,
+    noteBodyStyle,
+    configuredNoteBodyStyle: config.noteBodyStyle,
+    specialStyle: config.specialStyle,
+    upsideDown: config.upsideDown,
+    keysUnderNotes: config.keysUnderNotes,
+    separateScore: config.separateScore,
+    splitStages: config.splitStages,
+    stageSeparation: config.stageSeparation,
+    barlineHeight: config.barlineHeight,
+    comboBurstStyle: config.comboBurstStyle,
+    colours,
+    imageLookups: Object.assign({}, config.imageLookups),
+  }
 }
 
 function guessRootPrefix(entryNames) {
@@ -318,11 +715,6 @@ function lookupPath(index, normalizedRef) {
   return out
 }
 
-function isBlankRef(ref) {
-  const value = String(ref).trim().toLowerCase()
-  return BLANK_REFS.includes(value)
-}
-
 function buildCandidates(index, refs, rootDirLower) {
   const out = []
   const seen = new Set()
@@ -468,10 +860,8 @@ async function unzipSubset(zipData, names) {
   }
 }
 
-async function resolveSlots(zipData, slots, options = {}) {
-  const allowTiny = options.allowTiny !== false
+async function resolveSlots(zipData, slots) {
   const resolved = new Map()
-  const tinyFallback = new Map()
   if (slots.length === 0) return resolved
   let maxCandidates = 0
   for (const slot of slots) {
@@ -497,14 +887,7 @@ async function resolveSlots(zipData, slots, options = {}) {
       if (!meta) continue
       if (isUsableImage(meta)) {
         resolved.set(item.slot.key, { file: item.file, meta, bytes })
-      } else if (allowTiny && !tinyFallback.has(item.slot.key)) {
-        tinyFallback.set(item.slot.key, { file: item.file, meta, bytes })
       }
-    }
-  }
-  if (allowTiny) {
-    for (const [key, entry] of tinyFallback) {
-      if (!resolved.has(key)) resolved.set(key, entry)
     }
   }
   return resolved
@@ -541,7 +924,7 @@ function createSkinId() {
 
 function buildRefs(rawValue, defaults) {
   if (rawValue !== undefined) {
-    if (isBlankRef(rawValue) || String(rawValue).trim() === '') return []
+    if (isDisabledImageRef(rawValue)) return []
     const refs = [String(rawValue).trim()]
     for (const value of defaults || []) {
       if (value != null && String(value).trim() !== '' && !refs.includes(String(value).trim())) {
@@ -559,12 +942,10 @@ function buildRefs(rawValue, defaults) {
   return refs
 }
 
-function getLayout(keys) {
-  if (DEFAULT_KEY_LAYOUT[keys]) return DEFAULT_KEY_LAYOUT[keys]
-  if (keys <= 0) return []
-  const layout = []
-  for (let i = 0; i < keys; i++) layout.push('1')
-  return layout
+function getFallbackColumnIndex(keys, column) {
+  if (keys % 2 === 1 && column === Math.floor(keys / 2)) return 'S'
+  const distanceToEdge = Math.min(column, keys - 1 - column)
+  return distanceToEdge % 2 === 0 ? '1' : '2'
 }
 
 function planAnimationRef(index, rawRef, rootDirLower) {
@@ -618,40 +999,34 @@ function planAnimationRef(index, rawRef, rootDirLower) {
   for (const [key, file] of normal) if (key !== 'base') frames.set(key, file)
   for (const [key, file] of hd) if (key !== 'base') hdFrames.set(key, file)
 
-  const makeFramePlan = (frameMap, extraFrameMap, baseFile) => {
+  const makeFramePlan = (frameMap, extraFrameMap) => {
     let count = 0
-    while (frameMap.has(count)) count++
+    while (frameMap.has(count) || extraFrameMap.has(count)) count++
     if (count === 0) return null
     const slots = []
     for (let i = 0; i < count; i++) {
-      let candidates = []
+      const candidates = []
       const add = (file) => {
         if (file && !candidates.some((existing) => existing.key === file.key)) candidates.push(file)
       }
-      if (i === 0) add(baseFile)
       add(frameMap.get(i))
-      if (i === 0) add(hd.get('base'))
       add(extraFrameMap.get(i))
       slots.push({ name: 'f' + i, candidates })
     }
-    return { type: 'frames', slots, baseKey: baseFile ? baseFile.key : null }
+    return { type: 'frames', slots, baseKey: null }
   }
 
   const normalBase = normal.get('base') || null
   const hdBase = hd.get('base') || null
 
-  if (frames.has(0)) {
-    const plan = makeFramePlan(frames, hdFrames, normalBase)
+  if (frames.has(0) || hdFrames.has(0)) {
+    const plan = makeFramePlan(frames, hdFrames)
     if (plan) return plan
   }
   if (normalBase) {
     const candidates = [normalBase]
     if (hdBase && hdBase.key !== normalBase.key) candidates.push(hdBase)
     return { type: 'single', slots: [{ name: 'single', candidates }], baseKey: null }
-  }
-  if (hdFrames.has(0)) {
-    const plan = makeFramePlan(hdFrames, new Map(), hdBase)
-    if (plan) return plan
   }
   if (hdBase) {
     return { type: 'single', slots: [{ name: 'single', candidates: [hdBase] }], baseKey: null }
@@ -667,7 +1042,7 @@ async function resolveAnimationSpec(zipData, index, refs, rootDirLower, selected
       key: specKey + ':' + refIndex + ':' + slot.name,
       candidates: slot.candidates,
     }))
-    const resolved = await resolveSlots(zipData, slots, { allowTiny: false })
+    const resolved = await resolveSlots(zipData, slots)
     const frames = []
     if (plan.type === 'single') {
       const entry = resolved.get(slots[0].key)
@@ -678,7 +1053,6 @@ async function resolveAnimationSpec(zipData, index, refs, rootDirLower, selected
         const entry = resolved.get(slots[i].key)
         if (!entry) break
         frames.push(entry)
-        if (i === 0 && plan.baseKey != null && entry.file.key === plan.baseKey) break
       }
       if (frames.length === 0) continue
     }
@@ -743,7 +1117,7 @@ function buildDigitSlots(index, prefix, rootDirLower) {
 
 async function tryDigitSet(zipData, index, prefix, rootDirLower) {
   const slots = buildDigitSlots(index, prefix, rootDirLower)
-  const resolved = await resolveSlots(zipData, slots, { allowTiny: false })
+  const resolved = await resolveSlots(zipData, slots)
   if (resolved.size !== 10) return null
   const ordered = new Map()
   for (const slot of slots) {
@@ -752,15 +1126,6 @@ async function tryDigitSet(zipData, index, prefix, rootDirLower) {
     ordered.set(slot.key, entry)
   }
   return ordered
-}
-
-function getFontValue(sections, fonts, key) {
-  if (fonts[key] !== undefined) return fonts[key]
-  for (const section of sections) {
-    if (section.name === 'mania') continue
-    if (section.entries[key] !== undefined) return section.entries[key]
-  }
-  return undefined
 }
 
 async function parseOsuSkin(input, options = {}) {
@@ -787,13 +1152,8 @@ async function parseOsuSkin(input, options = {}) {
   if (entryNames.length === 0) throw createError('invalidosk')
 
   const rootIniKey = findRootSkinIni(iniEntries)
-  let sections
-  if (rootIniKey != null) {
-    sections = parseIni(decodeText(iniEntries[rootIniKey]))
-  } else {
-    sections = parseIni('')
-  }
-  const collected = collectConfig(sections)
+  const collected = parseSkinIni(rootIniKey != null ? decodeText(iniEntries[rootIniKey]) : '')
+  const version = collected.general.version
   const rootPrefix = rootIniKey != null
     ? normalizeZipPath(rootIniKey).replace(/[^/]*$/, '')
     : guessRootPrefix(entryNames)
@@ -802,44 +1162,52 @@ async function parseOsuSkin(input, options = {}) {
 
   const selectedAssets = new Map()
   const slots = []
-  const addSlot = (key, rawValue, defaults) => {
+  const animationSpecs = new Map()
+  const animationSpecKeys = new Set()
+
+  const planImageSlot = (key, rawValue, defaults) => {
+    const explicit = rawValue !== undefined
+    const disabled = explicit && isDisabledImageRef(rawValue)
+    if (disabled) return { slotKey: null, disabled: true, explicit }
     const refs = buildRefs(rawValue, defaults)
-    if (refs.length === 0) return null
+    if (refs.length === 0) return { slotKey: null, disabled: false, explicit }
     const candidates = buildCandidates(index, refs, rootDirLower)
-    if (candidates.length === 0) return null
+    if (candidates.length === 0) return { slotKey: null, disabled: false, explicit }
     slots.push({ key, candidates })
-    return key
+    return { slotKey: key, disabled: false, explicit }
+  }
+
+  const planAnimation = (kind, rawValue, defaults) => {
+    const explicit = rawValue !== undefined
+    const disabled = explicit && isDisabledImageRef(rawValue)
+    if (disabled) return { specKey: null, disabled: true, explicit }
+    const refs = buildRefs(rawValue, defaults)
+    if (refs.length === 0) return { specKey: null, disabled: false, explicit }
+    const specKey = kind + ':' + refs.join('\x1f')
+    if (!animationSpecs.has(specKey)) {
+      animationSpecs.set(specKey, refs)
+      animationSpecKeys.add(specKey)
+    }
+    return { specKey, disabled: false, explicit }
   }
 
   const modeKeys = []
   for (let keys = 1; keys <= 10; keys++) modeKeys.push(keys)
-  for (const key of Object.keys(collected.mania)) {
-    const keys = parseInt(key, 10)
-    if (Number.isFinite(keys) && keys > 0 && !modeKeys.includes(keys)) modeKeys.push(keys)
+  for (const config of collected.maniaConfigs) {
+    if (config.keys > 0 && !modeKeys.includes(config.keys)) modeKeys.push(config.keys)
   }
   modeKeys.sort((a, b) => a - b)
 
-  const modeSlotKeys = {}
-  const lightingSpecs = {}
-  const lightingSpecKeys = new Set()
-
-  const registerLightingSpec = (type, rawValue) => {
-    if (rawValue !== undefined && isBlankRef(rawValue)) {
-      return { key: null, disabled: true }
-    }
-    const defaults = type === 'N' ? ['lightingN', 'lighting'] : ['lightingL', 'lighting']
-    const isEmpty = rawValue !== undefined && String(rawValue).trim() === ''
-    const refs = buildRefs(isEmpty ? undefined : rawValue, defaults)
-    if (refs.length === 0) return { key: null, disabled: false }
-    const specKey = type + ':' + refs.join('\x1f')
-    lightingSpecs[specKey] = refs
-    lightingSpecKeys.add(specKey)
-    return { key: specKey, disabled: false }
-  }
-
+  const modeSlotInfo = {}
+  const modeConfigs = {}
   for (const keys of modeKeys) {
-    const raw = collected.maniaEntries[keys] || {}
-    const layout = getLayout(keys)
+    const rawConfig = collected.maniaByKeys.get(keys) || createManiaConfig(keys)
+    modeConfigs[keys] = rawConfig
+    const getLookup = (lookupKey) => (
+      Object.prototype.hasOwnProperty.call(rawConfig.imageLookups, lookupKey)
+        ? rawConfig.imageLookups[lookupKey]
+        : undefined
+    )
     const info = {
       notes: [],
       noteHeads: [],
@@ -847,48 +1215,71 @@ async function parseOsuSkin(input, options = {}) {
       lnTails: [],
       receptors: [],
       receptorDowns: [],
+      judgements: {},
       stageHint: null,
       stageLeft: null,
       stageRight: null,
       stageBottom: null,
       stageLight: null,
+      lightingN: null,
+      lightingL: null,
     }
     for (let i = 0; i < keys; i++) {
-      const type = layout[i] || '1'
-      info.notes.push(addSlot('m' + keys + '.n' + i, raw['noteimage' + i], ['mania-note' + type]))
-      info.noteHeads.push(addSlot('m' + keys + '.h' + i, raw['noteimage' + i + 'h'], ['mania-note' + type + 'H']))
-      info.lnBodies.push(addSlot('m' + keys + '.l' + i, raw['noteimage' + i + 'l'], ['mania-note' + type + 'L']))
-      info.lnTails.push(addSlot('m' + keys + '.t' + i, raw['noteimage' + i + 't'], ['mania-note' + type + 'T']))
-      info.receptors.push(addSlot('m' + keys + '.k' + i, raw['keyimage' + i], ['mania-key' + type]))
-      info.receptorDowns.push(addSlot('m' + keys + '.kd' + i, raw['keyimage' + i + 'd'], ['mania-key' + type + 'D']))
+      const fallback = getFallbackColumnIndex(keys, i)
+      info.notes.push(planImageSlot('m' + keys + '.n' + i, getLookup('NoteImage' + i), ['mania-note' + fallback]))
+      info.noteHeads.push(planImageSlot('m' + keys + '.h' + i, getLookup('NoteImage' + i + 'H'), ['mania-note' + fallback + 'H']))
+      info.lnBodies.push(planImageSlot('m' + keys + '.l' + i, getLookup('NoteImage' + i + 'L'), ['mania-note' + fallback + 'L']))
+      info.lnTails.push(planImageSlot('m' + keys + '.t' + i, getLookup('NoteImage' + i + 'T'), ['mania-note' + fallback + 'T']))
+      info.receptors.push(planImageSlot('m' + keys + '.k' + i, getLookup('KeyImage' + i), ['mania-key' + fallback]))
+      info.receptorDowns.push(planImageSlot('m' + keys + '.kd' + i, getLookup('KeyImage' + i + 'D'), ['mania-key' + fallback + 'D']))
     }
-    info.stageHint = addSlot('m' + keys + '.stagehint', raw['stagehint'], ['mania-stage-hint'])
-    info.stageLeft = addSlot('m' + keys + '.stageleft', raw['stageleft'], ['mania-stage-left'])
-    info.stageRight = addSlot('m' + keys + '.stageright', raw['stageright'], ['mania-stage-right'])
-    info.stageBottom = addSlot('m' + keys + '.stagebottom', raw['stagebottom'], ['mania-stage-bottom'])
-    info.stageLight = addSlot('m' + keys + '.stagelight', raw['stagelight'], ['mania-stage-light'])
-    info.lightingN = registerLightingSpec('N', raw['lightingn'])
-    info.lightingL = registerLightingSpec('L', raw['lightingl'])
-    modeSlotKeys[keys] = info
+    info.stageHint = planImageSlot('m' + keys + '.stagehint', getLookup('StageHint'), ['mania-stage-hint'])
+    info.stageLeft = planImageSlot('m' + keys + '.stageleft', getLookup('StageLeft'), ['mania-stage-left'])
+    info.stageRight = planImageSlot('m' + keys + '.stageright', getLookup('StageRight'), ['mania-stage-right'])
+    info.stageBottom = planAnimation('stageBottom', getLookup('StageBottom'), ['mania-stage-bottom'])
+    info.stageLight = planAnimation('stageLight', getLookup('StageLight'), ['mania-stage-light'])
+    info.lightingN = planAnimation('lightingN', getLookup('LightingN'), ['lightingN'])
+    info.lightingL = planAnimation('lightingL', getLookup('LightingL'), ['lightingL'])
+    for (const label of HIT_LABELS) {
+      info.judgements[label] = planImageSlot(
+        'm' + keys + '.judge.' + label,
+        getLookup('Hit' + label),
+        ['mania-hit' + label, 'hit' + label]
+      )
+    }
+    modeSlotInfo[keys] = info
   }
 
+  const globalJudgeRaw = {}
+  const globalJudgeDisabled = {}
+  for (const label of HIT_LABELS) {
+    let rawValue
+    for (const config of collected.maniaConfigs) {
+      const key = 'Hit' + label
+      if (Object.prototype.hasOwnProperty.call(config.imageLookups, key)) {
+        rawValue = config.imageLookups[key]
+        break
+      }
+    }
+    globalJudgeRaw[label] = rawValue
+    globalJudgeDisabled[label] = rawValue !== undefined && isDisabledImageRef(rawValue)
+  }
   const judgeSlotKeys = {}
   for (const label of HIT_LABELS) {
-    judgeSlotKeys[label] = addSlot(
+    judgeSlotKeys[label] = planImageSlot(
       'judge.' + label,
-      collected.hitOverrides[label],
+      globalJudgeRaw[label],
       ['mania-hit' + label, 'hit' + label]
-    )
+    ).slotKey
   }
 
   const resolvedSingles = await resolveSlots(zipData, slots)
   commitResolved(selectedAssets, resolvedSingles)
 
-  const lightingFrames = {}
-  for (const specKey of lightingSpecKeys) {
-    const refs = lightingSpecs[specKey]
-    const frames = await resolveAnimationSpec(zipData, index, refs, rootDirLower, selectedAssets, specKey)
-    lightingFrames[specKey] = frames
+  const animationFrames = {}
+  for (const specKey of animationSpecKeys) {
+    const refs = animationSpecs.get(specKey)
+    animationFrames[specKey] = await resolveAnimationSpec(zipData, index, refs, rootDirLower, selectedAssets, specKey)
   }
 
   const assetFromSlot = (slotKey) => {
@@ -896,35 +1287,44 @@ async function parseOsuSkin(input, options = {}) {
     const entry = resolvedSingles.get(slotKey)
     return entry ? assetIdForFile(entry.file) : null
   }
-  const assetFromLighting = (specKey) => {
+  const framesFromSpec = (specKey) => {
     if (!specKey) return []
-    return lightingFrames[specKey] || []
+    return animationFrames[specKey] || []
   }
+  const slotPlanAsset = (plan) => assetFromSlot(plan && plan.slotKey)
 
-  let comboResult = null
-  const comboOverlap = parseNumber(getFontValue(sections, collected.fonts, 'combooverlap'), 0)
+  const getConfigValue = (key) => (
+    Object.prototype.hasOwnProperty.call(collected.configDictionary, key)
+      ? collected.configDictionary[key]
+      : undefined
+  )
+  const comboOverlap = parseFloatStrict(getConfigValue('ComboOverlap')) ?? 0
   const prefixCandidates = []
   const addPrefixCandidate = (value) => {
     if (value === undefined || value === null) return
-    if (isBlankRef(value)) return
+    if (isDisabledImageRef(value)) return
     const trimmed = String(value).trim()
     if (!trimmed) return
     if (prefixCandidates.some((existing) => existing.toLowerCase() === trimmed.toLowerCase())) return
     prefixCandidates.push(trimmed)
   }
-  addPrefixCandidate(getFontValue(sections, collected.fonts, 'comboprefix'))
+  const configuredComboPrefix = getConfigValue('ComboPrefix')
+  addPrefixCandidate(
+    configuredComboPrefix !== undefined && !isDisabledImageRef(configuredComboPrefix)
+      ? configuredComboPrefix
+      : 'score'
+  )
   addPrefixCandidate('combo')
-  addPrefixCandidate(getFontValue(sections, collected.fonts, 'scoreprefix'))
+  addPrefixCandidate(getConfigValue('ScorePrefix'))
   addPrefixCandidate('score')
 
+  let comboResult = null
   for (const prefix of prefixCandidates) {
     const entries = await tryDigitSet(zipData, index, prefix, rootDirLower)
     if (entries) {
       const ids = []
       const commitMap = new Map()
       for (let digit = 0; digit < 10; digit++) {
-        const entry = null
-        void entry
         const slotKey = 'combo:' + prefix + ':' + digit
         const resolved = entries.get(slotKey)
         if (!resolved) break
@@ -962,64 +1362,98 @@ async function parseOsuSkin(input, options = {}) {
 
   const modes = {}
   for (const keys of modeKeys) {
-    const parseConfig = collected.mania[keys] || parseManiaConfig({}, keys)
-    const info = modeSlotKeys[keys]
-    const lightingNFrames = assetFromLighting(info.lightingN.key)
-    const lightingLFrames = assetFromLighting(info.lightingL.key)
-    const noteIds = info.notes.map(assetFromSlot)
-    const headIds = info.noteHeads.map(assetFromSlot)
-    const bodyIds = info.lnBodies.map(assetFromSlot)
-    const tailIds = info.lnTails.map(assetFromSlot)
-    const receptorIds = info.receptors.map(assetFromSlot)
-    const receptorDownIds = info.receptorDowns.map(assetFromSlot)
+    const rawConfig = modeConfigs[keys]
+    const config = serializeManiaConfig(rawConfig, version)
+    const info = modeSlotInfo[keys]
+    const stageBottomFrames = framesFromSpec(info.stageBottom.specKey)
+    const stageLightFrames = framesFromSpec(info.stageLight.specKey)
+    const lightingNFrames = framesFromSpec(info.lightingN.specKey)
+    const lightingLFrames = framesFromSpec(info.lightingL.specKey)
+    const modeJudgements = {}
+    const modeJudgementsDisabled = {}
+    for (const label of HIT_LABELS) {
+      modeJudgements[label] = slotPlanAsset(info.judgements[label])
+      modeJudgementsDisabled[label] = !!(info.judgements[label] && info.judgements[label].disabled)
+    }
+    const lightingNFps = config.lightFramePerSecond
+    const lightingNObject = {
+      frames: lightingNFrames,
+      widths: config.lightingNWidths,
+      scales: config.explosionScales,
+      columnWidths: config.columnWidths,
+      fps: lightingNFps,
+      frameLength: lightingNFrames.length > 0 ? Math.max(1000 / 60, 170 / lightingNFrames.length) : 1000 / 60,
+      disabled: !!(info.lightingN && info.lightingN.disabled),
+      explicit: !!(info.lightingN && info.lightingN.explicit),
+    }
+    const lightingLObject = {
+      frames: lightingLFrames,
+      widths: config.lightingLWidths,
+      scales: config.holdNoteLightScales,
+      columnWidths: config.columnWidths,
+      fps: lightingNFps,
+      frameLength: lightingLFrames.length > 0 ? Math.max(1000 / 60, 170 / lightingLFrames.length) : 1000 / 60,
+      disabled: !!(info.lightingL && info.lightingL.disabled),
+      explicit: !!(info.lightingL && info.lightingL.explicit),
+    }
+    const disabled = {
+      notes: info.notes.map((plan) => !!plan.disabled),
+      noteHeads: info.noteHeads.map((plan) => !!plan.disabled),
+      lnBodies: info.lnBodies.map((plan) => !!plan.disabled),
+      lnTails: info.lnTails.map((plan) => !!plan.disabled),
+      receptors: info.receptors.map((plan) => !!plan.disabled),
+      receptorDowns: info.receptorDowns.map((plan) => !!plan.disabled),
+      stageHint: !!(info.stageHint && info.stageHint.disabled),
+      stageLeft: !!(info.stageLeft && info.stageLeft.disabled),
+      stageRight: !!(info.stageRight && info.stageRight.disabled),
+      stageBottom: !!(info.stageBottom && info.stageBottom.disabled),
+      stageLight: !!(info.stageLight && info.stageLight.disabled),
+      lightingN: !!(info.lightingN && info.lightingN.disabled),
+      lightingL: !!(info.lightingL && info.lightingL.disabled),
+      judgements: modeJudgementsDisabled,
+    }
     modes[keys] = {
       keys,
-      config: {
-        columnWidths: parseConfig.columnWidths,
-        columnSpacings: parseConfig.columnSpacings,
-        columnLineWidths: parseConfig.columnLineWidths,
-        lightingNWidths: parseConfig.lightingNWidths,
-        lightingLWidths: parseConfig.lightingLWidths,
-        lightFramePerSecond: parseConfig.lightFramePerSecond,
-        columnStart: parseConfig.columnStart,
-        columnRight: parseConfig.columnRight,
-        hitPosition: parseConfig.hitPosition,
-        lightPosition: parseConfig.lightPosition,
-        scorePosition: parseConfig.scorePosition,
-        comboPosition: parseConfig.comboPosition,
-        judgementLine: parseConfig.judgementLine,
-        specialStyle: parseConfig.specialStyle,
-        upsideDown: parseConfig.upsideDown,
-        keysUnderNotes: parseConfig.keysUnderNotes,
-      },
+      config,
       assets: {
-        notes: noteIds,
-        noteHeads: headIds,
-        lnBodies: bodyIds,
-        lnTails: tailIds,
-        receptors: receptorIds,
-        receptorDowns: receptorDownIds,
-        lightingN: {
-          frames: lightingNFrames,
-          widths: parseConfig.lightingNWidths,
-          disabled: !!(info.lightingN && info.lightingN.disabled),
-        },
-        lightingL: {
-          frames: lightingLFrames,
-          widths: parseConfig.lightingLWidths,
-          disabled: !!(info.lightingL && info.lightingL.disabled),
-        },
-        stageHint: assetFromSlot(info.stageHint),
-        stageLeft: assetFromSlot(info.stageLeft),
-        stageRight: assetFromSlot(info.stageRight),
-        stageBottom: assetFromSlot(info.stageBottom),
-        stageLight: assetFromSlot(info.stageLight),
+        notes: info.notes.map(slotPlanAsset),
+        noteHeads: info.noteHeads.map(slotPlanAsset),
+        lnBodies: info.lnBodies.map(slotPlanAsset),
+        lnTails: info.lnTails.map(slotPlanAsset),
+        receptors: info.receptors.map(slotPlanAsset),
+        receptorDowns: info.receptorDowns.map(slotPlanAsset),
+        lightingN: lightingNObject,
+        lightingL: lightingLObject,
+        stageHint: slotPlanAsset(info.stageHint),
+        stageHintDisabled: disabled.stageHint,
+        stageHintExplicit: !!(info.stageHint && info.stageHint.explicit),
+        stageLeft: slotPlanAsset(info.stageLeft),
+        stageLeftDisabled: disabled.stageLeft,
+        stageLeftExplicit: !!(info.stageLeft && info.stageLeft.explicit),
+        stageRight: slotPlanAsset(info.stageRight),
+        stageRightDisabled: disabled.stageRight,
+        stageRightExplicit: !!(info.stageRight && info.stageRight.explicit),
+        stageBottom: stageBottomFrames.length > 0 ? stageBottomFrames[0] : null,
+        stageBottomFrames,
+        stageBottomDisabled: disabled.stageBottom,
+        stageBottomExplicit: !!(info.stageBottom && info.stageBottom.explicit),
+        stageLight: stageLightFrames.length > 0 ? stageLightFrames[0] : null,
+        stageLightFrames,
+        stageLightDisabled: disabled.stageLight,
+        stageLightExplicit: !!(info.stageLight && info.stageLight.explicit),
+        judgements: modeJudgements,
+        judgementDisabled: modeJudgementsDisabled,
+        disabled,
       },
     }
   }
 
   const judgements = {}
-  for (const label of HIT_LABELS) judgements[label] = assetFromSlot(judgeSlotKeys[label])
+  const judgementDisabled = {}
+  for (const label of HIT_LABELS) {
+    judgements[label] = assetFromSlot(judgeSlotKeys[label])
+    judgementDisabled[label] = !!globalJudgeDisabled[label]
+  }
 
   const assets = {}
   const outputAssets = []
@@ -1051,11 +1485,13 @@ async function parseOsuSkin(input, options = {}) {
     id: options.id || createSkinId(),
     name,
     author,
-    version: collected.general.version != null ? String(collected.general.version).trim() : '',
+    version: collected.general.versionRaw || '',
+    versionNumber: version,
     fileName: options.fileName || '',
     importedAt: Date.now(),
     combo: comboResult || { prefix: null, digits: [], overlap: comboOverlap },
     judgements,
+    judgementDisabled,
     modes,
     assets,
   }

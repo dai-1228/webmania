@@ -210,8 +210,13 @@ function summarize(manifest) {
   }
 }
 
+let refreshSequence = 0
+
 async function refreshLibrary() {
+  const sequence = ++refreshSequence
   const manifests = await readAllManifests()
+  // A newer import/delete may have refreshed the library while this read was in flight.
+  if (sequence !== refreshSequence) return
   manifests.sort((a, b) => (b.importedAt || 0) - (a.importedAt || 0))
   libraryState.importedSkins = manifests.map(summarize)
   libraryState.ready = true
@@ -340,8 +345,10 @@ function buildComboMetrics(manifest, assetImages) {
     if (!image) return null
     const crop = computeGlyphCrop(image)
     if (!crop.w || !crop.h) return null
-    if (crop.h > commonHeight) commonHeight = crop.h
-    glyphs.push({ image, crop })
+    const displayScale = image._wmDisplayScale || 1
+    const displayHeight = crop.h * displayScale
+    if (displayHeight > commonHeight) commonHeight = displayHeight
+    glyphs.push({ image, crop, displayScale })
   }
   return { glyphs, commonHeight }
 }
@@ -403,8 +410,10 @@ export function loadImportedSkinRuntime(id) {
     const objectUrls = []
     const images = []
     const assetToUrl = {}
+    const assetRel = {}
     for (const row of rows) {
       if (!row || !row.blob) continue
+      assetRel[row.assetId] = row.rel || ''
       if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') continue
       const url = URL.createObjectURL(row.blob)
       objectUrls.push(url)
@@ -422,6 +431,10 @@ export function loadImportedSkinRuntime(id) {
       }
       loadPromises.push(
         loadImageFromUrl(url).then((image) => {
+          if (image) {
+            const rel = assetRel[assetId] || (manifest.assets[assetId] && manifest.assets[assetId].rel) || assetId
+            image._wmDisplayScale = /@2x\.[a-z0-9]+$/i.test(rel) ? 0.5 : 1
+          }
           assetImages[assetId] = image
           if (image) images.push(image)
         })
