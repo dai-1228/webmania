@@ -321,6 +321,7 @@ export default {
     },
     handleNotePress(column, note, nowRelative, now) {
       const offset = nowRelative - note.startTime
+      if(Math.abs(offset) > this.getTimingWindow(5)) return
       const judgement = this.getJudgement(offset)
       if(judgement == null) return
       note.completed = true
@@ -379,7 +380,7 @@ export default {
         return
       }
       const tailOffset = (nowRelative - note.endTime) / 1.5
-      const judgement = this.getJudgement(tailOffset)
+      const judgement = Math.abs(tailOffset) > this.getTimingWindow(5) ? null : this.getJudgement(tailOffset)
       if(judgement == null) {
         // Released outside the tail release window: break the body, but leave the tail to auto-miss later.
         this.judgeHoldBody(note, false)
@@ -850,9 +851,7 @@ export default {
       this.context.fillStyle = 'white'
       this.context.textBaseline = 'bottom'
       this.context.textAlign = 'left'
-      const od = Number(this.timingWindows)
-      const odText = Number.isFinite(od) ? (Number.isInteger(od) ? od.toFixed(0) : od.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')) : '0'
-      this.context.fillText('OD' + odText + ', ' + (this.songRate * this.difficulty.beatmap.bpm).toFixed(0) + 'bpm, ' + this.songRate.toFixed(2) + 'x', margin, this.canvas.height - margin)
+      this.context.fillText('OD' + this.timingWindows.toFixed(0) + ', ' + (this.songRate * this.difficulty.beatmap.bpm).toFixed(0) + 'bpm, ' + this.songRate.toFixed(2) + 'x', margin, this.canvas.height - margin)
 
     },
     drawSongMeter() {
@@ -2202,10 +2201,9 @@ export default {
       this.totalAccuracy += this.getAccuracy(0)
     },
     getAccuracy(judgement) {
-      // ManiaScoreProcessor.GetBaseScoreForResult: Perfect gives 305, Great gives 300.
       switch(judgement) {
         case 0:
-          return 305
+          return 300
         case 1:
           return 300
         case 2:
@@ -2219,36 +2217,32 @@ export default {
       }
       return 0
     },
-    getDifficultyRange(overallDifficulty, min, mid, max) {
-      if(overallDifficulty > 5) return mid + (max - mid) * (overallDifficulty - 5) / 5
-      if(overallDifficulty < 5) return mid + (mid - min) * (overallDifficulty - 5) / 5
-      return mid
-    },
     getTimingWindow(judgement) {
-      // osu.Game.Rulesets.Mania/Scoring/ManiaHitWindows.cs
-      const ranges = [
-        [22.4, 19.4, 13.9], // Perfect
-        [64, 49, 34],       // Great
-        [97, 82, 67],       // Good
-        [127, 112, 97],     // Ok
-        [151, 136, 121],    // Meh
-        [188, 173, 158],    // Miss
-      ]
-      const range = ranges[judgement]
-      if(!range) return 0
-      let od = Number(this.timingWindows)
-      if(!Number.isFinite(od)) od = 0
-      od = Math.max(0, Math.min(10, od))
-      return Math.floor(this.getDifficultyRange(od, range[0], range[1], range[2])) + 0.5
+      switch(judgement) {
+        case 0:
+          return 17
+        case 1:
+          return 65 - this.timingWindows * 3
+        case 2:
+          return 98 - this.timingWindows * 3
+        case 3:
+          return 128 - this.timingWindows * 3
+        case 4:
+          return 152 - this.timingWindows * 3
+        case 5:
+          return 189 - this.timingWindows * 3
+      }
+      return 0
     },
-    getJudgement(timing, multiplier = 1) {
-      const absTiming = Math.abs(timing)
+    getJudgement(timing) {
+      if(timing <= -this.getTimingWindow(4))
+        return 5
+      let absTiming = Math.abs(timing)
       for(let i = 0; i < 6; i++) {
-        if(absTiming <= this.getTimingWindow(i) * multiplier) {
+        if(absTiming <= this.getTimingWindow(i)) {
           return i
         }
       }
-      return null
     },
     clearNotes() {
       for(var queue of this.notes) {
@@ -2308,8 +2302,7 @@ export default {
       } else {
         this.backgroundImage = null
       }
-      const timingWindows = Number(event.detail.timingWindows)
-      this.timingWindows = Number.isFinite(timingWindows) ? timingWindows : 0
+      this.timingWindows = event.detail.timingWindows
       this.songRate = event.detail.songRate
       this.length = event.detail.beatmap.length * 1000 / this.songRate
       this.notes = []
