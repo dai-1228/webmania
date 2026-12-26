@@ -641,6 +641,8 @@ export default {
       if(this.showBackground)
         this.drawBackground()
       this.drawStage(false)
+      if(this.skinData && this.skinData.imported)
+        this.drawStageForeground()
       const importedConfig = this.getImportedConfig()
       const receptorsUnderNotes = !!(this.skinData && this.skinData.imported && importedConfig && importedConfig.keysUnderNotes)
       if(this.upScroll) {
@@ -654,6 +656,8 @@ export default {
         this.drawHint()
       if(this.showLighting)
         this.drawLighting()
+      if(this.showReceptors && this.skinData && this.skinData.imported)
+        this.drawImportedReceptorBackings()
       if(this.showReceptors && receptorsUnderNotes)
         this.drawReceptors()
       if(this.playing)
@@ -670,8 +674,6 @@ export default {
         this.context.restore()
         this.inFlippedCanvas = false
       }
-      if(this.skinData && this.skinData.imported)
-        this.drawStageForeground()
       if(this.showCombo)
         this.drawCombo()
       if(this.showJudgement)
@@ -1122,6 +1124,26 @@ export default {
         return [colour[0], colour[1], colour[2], colour.length > 3 ? colour[3] : 255]
       }
       return fallback
+    },
+    getImportedLaneBackgroundColour(columnIndex) {
+      const colour = this.getConfigColour('Colour' + (columnIndex + 1), [0, 0, 0, 255])
+      let alpha = colour[3] / 255
+      if(colour[3] === 0) alpha = 0
+      else alpha = alpha * alpha
+      // The lane is always backed by opaque black from drawBackground/clear.
+      return [
+        Math.round(colour[0] * alpha),
+        Math.round(colour[1] * alpha),
+        Math.round(colour[2] * alpha),
+      ]
+    },
+    fillImportedNoteBacking(columnIndex, x, y, width, height) {
+      if(!(width > 0 && height > 0)) return
+      const colour = this.getImportedLaneBackgroundColour(columnIndex)
+      this.context.save()
+      this.context.fillStyle = `rgb(${colour[0]},${colour[1]},${colour[2]})`
+      this.context.fillRect(x, y, width, height)
+      this.context.restore()
     },
     getImageDisplaySize(image) {
       if(!image) return { width: 0, height: 0 }
@@ -1785,6 +1807,36 @@ export default {
         this.context.restore()
       }
     },
+    drawImportedReceptorBackings() {
+      if(!this.skinData || !this.skinData.imported) return
+      const now = this.getNow()
+      const layout = this.getPlayfieldLayout()
+      const states = this.syncLightStates(now)
+      for(let i = 0; i < layout.columns.length; i++) {
+        const column = layout.columns[i]
+        if(!column) continue
+        const upImage = this.skinData.receptorImages ? this.skinData.receptorImages[i] : null
+        const downImage = this.skinData.receptorDownImages ? this.skinData.receptorDownImages[i] : null
+        const isDown = !!(this.keysDown && this.keysDown[i])
+        const state = states[i]
+        const showDown = isDown || !!(state && state.releaseTime != null && (now - state.releaseTime) < 80)
+        const activeImage = showDown ? (downImage || upImage) : upImage
+        if(!activeImage || !activeImage.width || !activeImage.height) continue
+        const size = this.getImageDisplaySize(activeImage)
+        if(!(size.width > 0 && size.height > 0)) continue
+        const dimensionScale = layout.columnScale || layout.unit
+        const receptorWidth = column.width
+        const receptorHeight = size.height * dimensionScale
+        const imageWidth = activeImage.naturalWidth || activeImage.width || 1
+        const imageHeight = activeImage.naturalHeight || activeImage.height || 1
+        const bounds = this.getImageVisibleBounds(activeImage) || { x: 0, y: 0, w: imageWidth, h: imageHeight }
+        const centerRatioX = (bounds.x + bounds.w / 2) / imageWidth
+        const centerRatioY = (bounds.y + bounds.h / 2) / imageHeight
+        const receptorStartX = column.x + column.width / 2 - centerRatioX * receptorWidth
+        const receptorStartY = layout.hitLineY - centerRatioY * receptorHeight
+        this.fillImportedNoteBacking(i, receptorStartX, receptorStartY, receptorWidth, receptorHeight)
+      }
+    },
     drawImportedReceptors() {
       if(!this.skinData) return
       const now = this.getNow()
@@ -1985,6 +2037,7 @@ export default {
             const bodyTop = timeY - actualBodyHeight
             const missedAlpha = note.missed ? 0.5 : 1
             if(lnBodyImage && actualBodyHeight > 0 && noteWidth > 0) {
+              this.fillImportedNoteBacking(column, columnX, bodyTop, noteWidth, actualBodyHeight)
               ctx.save()
               ctx.globalAlpha *= missedAlpha
               if(noteBodyStyle === 0) {
@@ -1995,13 +2048,7 @@ export default {
                   ctx.beginPath()
                   ctx.rect(columnX, bodyTop, noteWidth, actualBodyHeight)
                   ctx.clip()
-                  let startY = bodyTop
-                  if(noteBodyStyle === 3) {
-                    startY = bodyTop + actualBodyHeight - Math.ceil(actualBodyHeight / tileHeight) * tileHeight
-                  } else if(noteBodyStyle === 4) {
-                    startY = bodyTop + (actualBodyHeight % tileHeight) / 2 - tileHeight
-                  }
-                  for(let y = startY; y < bodyTop + actualBodyHeight; y += tileHeight) {
+                  for(let y = bodyTop; y < bodyTop + actualBodyHeight; y += tileHeight) {
                     ctx.drawImage(lnBodyImage, columnX, y, noteWidth, tileHeight)
                   }
                 } else {
@@ -2011,21 +2058,18 @@ export default {
               ctx.restore()
             }
             if(lnCapImage && capHeight > 0) {
+              const capY = playableHeight - (capDifference * playableHeight / screenTime) - capHeight / 2
+              this.fillImportedNoteBacking(column, columnX, capY, noteWidth, capHeight)
               ctx.save()
               ctx.globalAlpha *= missedAlpha
-              ctx.drawImage(
-                lnCapImage,
-                columnX,
-                playableHeight - (capDifference * playableHeight / screenTime) - capHeight / 2,
-                noteWidth,
-                capHeight
-              )
+              ctx.drawImage(lnCapImage, columnX, capY, noteWidth, capHeight)
               ctx.restore()
             }
             if(lnHeadImage && headHeight > 0) {
               const headY = this.isHoldFrozen(note, difference)
                 ? playableHeight - headHeight / 2
                 : timeY - headHeight / 2
+              this.fillImportedNoteBacking(column, columnX, headY, noteWidth, headHeight)
               ctx.save()
               ctx.globalAlpha *= missedAlpha
               if(this.skinData.rotate && this.skinData.rotate[this.keyMode]) {
@@ -2040,6 +2084,7 @@ export default {
             if(!noteImage || !noteImage.width || !noteImage.height) continue
             const noteHeight = noteHeightScale * (noteImage.height / noteImage.width)
             const noteStartY = timeY - noteHeight / 2
+            this.fillImportedNoteBacking(column, columnX, noteStartY, noteWidth, noteHeight)
             ctx.save()
             if(this.skinData.rotate && this.skinData.rotate[this.keyMode]) {
               ctx.translate(columnX + noteWidth / 2, noteStartY + noteHeight / 2)
