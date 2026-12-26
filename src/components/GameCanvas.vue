@@ -2008,6 +2008,7 @@ export default {
         const columnX = columnInfo.x
         const noteWidth = columnInfo.width
         if(!(noteWidth > 0)) continue
+        const entries = []
         for(let i = 0; i < this.notes[column].length; i++) {
           const note = this.notes[column].peekAt(i)
           if(!note || note.completed) continue
@@ -2025,51 +2026,96 @@ export default {
             const capDifference = this.paused
               ? this.playStartTime + this.visualOffset + note.endTime - this.pauseStartTime
               : this.playStartTime + this.visualOffset + note.endTime - now
-            const capHeight = lnCapImage
+            const tailHeight = lnCapImage
               ? noteHeightScale * (lnCapImage.height / lnCapImage.width)
               : 0
             const headHeight = lnHeadImage
               ? noteHeightScale * (lnHeadImage.height / lnHeadImage.width)
               : 0
-            const pressedBodyHeight = capDifference * playableHeight / screenTime
-            const bodyHeight = (capDifference - difference) * playableHeight / screenTime
-            const actualBodyHeight = this.isHoldFrozen(note, difference) ? pressedBodyHeight : bodyHeight
-            const bodyTop = timeY - actualBodyHeight
-            const missedAlpha = note.missed ? 0.5 : 1
-            if(lnBodyImage && actualBodyHeight > 0 && noteWidth > 0) {
-              this.fillImportedNoteBacking(column, columnX, bodyTop, noteWidth, actualBodyHeight)
+            const frozen = this.isHoldFrozen(note, difference)
+            const headCenterY = frozen ? playableHeight : timeY
+            const tailTimeY = playableHeight - (capDifference * playableHeight / screenTime)
+            // Legacy note sprites align their bottom edge to the scroll position, so
+            // heads/tails with different image heights have their centres offset.
+            const tailCenterY = tailTimeY + (headHeight - tailHeight) / 2
+            const bodyTop = tailCenterY
+            const bodyHeight = Math.max(0, headCenterY - bodyTop)
+            entries.push({
+              type: 'longnote',
+              lnBodyImage,
+              lnCapImage,
+              lnHeadImage,
+              tailHeight,
+              headHeight,
+              bodyTop,
+              bodyHeight,
+              capY: tailCenterY - tailHeight / 2,
+              headY: headCenterY - headHeight / 2,
+              missedAlpha: note.missed ? 0.5 : 1,
+            })
+          } else {
+            if(!noteImage || !noteImage.width || !noteImage.height) continue
+            const noteHeight = noteHeightScale * (noteImage.height / noteImage.width)
+            entries.push({
+              type: 'note',
+              noteImage,
+              noteStartY: timeY - noteHeight / 2,
+              noteHeight,
+            })
+          }
+        }
+        // Mask the hint/judgement line behind all notes in a separate pass so note
+        // backings never erase previously drawn artwork (such as LN bodies).
+        for(const entry of entries) {
+          if(entry.type === 'longnote') {
+            if(entry.lnBodyImage && entry.bodyHeight > 0) {
+              this.fillImportedNoteBacking(column, columnX, entry.bodyTop, noteWidth, entry.bodyHeight)
+            }
+            if(entry.lnCapImage && entry.tailHeight > 0) {
+              this.fillImportedNoteBacking(column, columnX, entry.capY, noteWidth, entry.tailHeight)
+            }
+            if(entry.lnHeadImage && entry.headHeight > 0) {
+              this.fillImportedNoteBacking(column, columnX, entry.headY, noteWidth, entry.headHeight)
+            }
+          } else {
+            this.fillImportedNoteBacking(column, columnX, entry.noteStartY, noteWidth, entry.noteHeight)
+          }
+        }
+        for(const entry of entries) {
+          if(entry.type === 'longnote') {
+            const {
+              lnBodyImage, lnCapImage, lnHeadImage,
+              tailHeight, headHeight, bodyTop, bodyHeight, capY, headY, missedAlpha,
+            } = entry
+            if(lnBodyImage && bodyHeight > 0) {
               ctx.save()
               ctx.globalAlpha *= missedAlpha
               if(noteBodyStyle === 0) {
-                ctx.drawImage(lnBodyImage, columnX, bodyTop, noteWidth, actualBodyHeight)
+                ctx.drawImage(lnBodyImage, columnX, bodyTop, noteWidth, bodyHeight)
               } else {
-                const tileHeight = noteWidth * (lnBodyImage.height / lnBodyImage.width)
-                if(tileHeight > 0) {
-                  ctx.beginPath()
-                  ctx.rect(columnX, bodyTop, noteWidth, actualBodyHeight)
-                  ctx.clip()
-                  for(let y = bodyTop; y < bodyTop + actualBodyHeight; y += tileHeight) {
-                    ctx.drawImage(lnBodyImage, columnX, y, noteWidth, tileHeight)
-                  }
-                } else {
-                  ctx.drawImage(lnBodyImage, columnX, bodyTop, noteWidth, actualBodyHeight)
-                }
+                // LegacyBodyPiece's non-stretch mode stretches the body texture to at least
+                // 32800 stage units and clips it to the hold note bounds.
+                const drawHeight = Math.max(bodyHeight, 32800 * unit)
+                ctx.beginPath()
+                ctx.rect(columnX, bodyTop, noteWidth, bodyHeight)
+                ctx.clip()
+                ctx.drawImage(lnBodyImage, columnX, bodyTop, noteWidth, drawHeight)
               }
               ctx.restore()
             }
-            if(lnCapImage && capHeight > 0) {
-              const capY = playableHeight - (capDifference * playableHeight / screenTime) - capHeight / 2
-              this.fillImportedNoteBacking(column, columnX, capY, noteWidth, capHeight)
+            if(lnCapImage && tailHeight > 0) {
               ctx.save()
               ctx.globalAlpha *= missedAlpha
-              ctx.drawImage(lnCapImage, columnX, capY, noteWidth, capHeight)
+              if(!(cfg.version < 2.5)) {
+                // Tail pieces are vertically flipped relative to heads/notes.
+                ctx.translate(columnX + noteWidth / 2, capY + tailHeight / 2)
+                ctx.scale(1, -1)
+                ctx.translate(-columnX - noteWidth / 2, -(capY + tailHeight / 2))
+              }
+              ctx.drawImage(lnCapImage, columnX, capY, noteWidth, tailHeight)
               ctx.restore()
             }
             if(lnHeadImage && headHeight > 0) {
-              const headY = this.isHoldFrozen(note, difference)
-                ? playableHeight - headHeight / 2
-                : timeY - headHeight / 2
-              this.fillImportedNoteBacking(column, columnX, headY, noteWidth, headHeight)
               ctx.save()
               ctx.globalAlpha *= missedAlpha
               if(this.skinData.rotate && this.skinData.rotate[this.keyMode]) {
@@ -2081,10 +2127,7 @@ export default {
               ctx.restore()
             }
           } else {
-            if(!noteImage || !noteImage.width || !noteImage.height) continue
-            const noteHeight = noteHeightScale * (noteImage.height / noteImage.width)
-            const noteStartY = timeY - noteHeight / 2
-            this.fillImportedNoteBacking(column, columnX, noteStartY, noteWidth, noteHeight)
+            const { noteImage, noteStartY, noteHeight } = entry
             ctx.save()
             if(this.skinData.rotate && this.skinData.rotate[this.keyMode]) {
               ctx.translate(columnX + noteWidth / 2, noteStartY + noteHeight / 2)
