@@ -641,8 +641,6 @@ export default {
       if(this.showBackground)
         this.drawBackground()
       this.drawStage(false)
-      if(this.skinData && this.skinData.imported)
-        this.drawStageForeground()
       const importedConfig = this.getImportedConfig()
       const receptorsUnderNotes = !!(this.skinData && this.skinData.imported && importedConfig && importedConfig.keysUnderNotes)
       if(this.upScroll) {
@@ -674,6 +672,8 @@ export default {
         this.context.restore()
         this.inFlippedCanvas = false
       }
+      if(this.skinData && this.skinData.imported)
+        this.drawStageForeground()
       if(this.showCombo)
         this.drawCombo()
       if(this.showJudgement)
