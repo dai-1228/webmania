@@ -303,7 +303,7 @@ function beatmapParser() {
       length: (beatmap.notes[beatmap.notes.length - 1].endTime ? beatmap.notes[beatmap.notes.length - 1].endTime : beatmap.notes[beatmap.notes.length - 1].startTime) / 1000,
       difficultyName: beatmap.Version,
       bpm: beatmap.bpmMax,
-      timingWindows: parseInt(beatmap.OverallDifficulty),
+      timingWindows: Number.isFinite(parseFloat(beatmap.OverallDifficulty)) ? parseFloat(beatmap.OverallDifficulty) : 5,
       keys: parseInt(beatmap.CircleSize),
       numberNotes: beatmap.nbNotes,
       numberLongnotes: beatmap.nbLns,
