@@ -2320,6 +2320,7 @@ export default {
     checkMisses() {
       const now = this.getNow()
       const relative = now - this.playStartTime
+      const okWindow = this.getTimingWindow(3)
       const mehWindow = this.getTimingWindow(4)
       const tailAutoMissWindow = mehWindow * 1.5
       for(let column = 0; column < this.notes.length; column++) {
@@ -2358,9 +2359,9 @@ export default {
             if(!changed) break
             break
           } else {
-            if(relative - note.startTime > mehWindow) {
+            if(relative - note.startTime > okWindow) {
               queue.shift()
-              this.recordBasicJudgement(column, 5, -mehWindow, now, { effect: false, pushOffset: false })
+              this.recordBasicJudgement(column, 5, -okWindow, now, { effect: false, pushOffset: false })
               continue
             }
             break
@@ -2374,10 +2375,10 @@ export default {
       this.totalAccuracy += this.getAccuracy(0)
     },
     getAccuracy(judgement) {
-      // ManiaScoreProcessor.GetBaseScoreForResult: Perfect gives 305, Great gives 300.
+      // osu!mania stable (ScoreV1) accuracy: 300g and 300 both give 100%.
       switch(judgement) {
         case 0:
-          return 305
+          return 300
         case 1:
           return 300
         case 2:
@@ -2391,36 +2392,43 @@ export default {
       }
       return 0
     },
-    getDifficultyRange(overallDifficulty, min, mid, max) {
-      if(overallDifficulty > 5) return mid + (max - mid) * (overallDifficulty - 5) / 5
-      if(overallDifficulty < 5) return mid + (mid - min) * (overallDifficulty - 5) / 5
-      return mid
-    },
     getTimingWindow(judgement) {
-      // osu.Game.Rulesets.Mania/Scoring/ManiaHitWindows.cs
-      const ranges = [
-        [22.4, 19.4, 13.9], // Perfect
-        [64, 49, 34],       // Great
-        [97, 82, 67],       // Good
-        [127, 112, 97],     // Ok
-        [151, 136, 121],    // Meh
-        [188, 173, 158],    // Miss
-      ]
-      const range = ranges[judgement]
-      if(!range) return 0
+      // osu!mania stable (non-lazer) hit windows, including stable's floor + 0.5 rounding.
       let od = Number(this.timingWindows)
       if(!Number.isFinite(od)) od = 0
       od = Math.max(0, Math.min(10, od))
-      return Math.floor(this.getDifficultyRange(od, range[0], range[1], range[2])) + 0.5
+      const invertedOd = Math.max(0, Math.min(10, 10 - od))
+      switch(judgement) {
+        case 0:
+          return Math.floor(16) + 0.5
+        case 1:
+          return Math.floor(34 + 3 * invertedOd) + 0.5
+        case 2:
+          return Math.floor(67 + 3 * invertedOd) + 0.5
+        case 3:
+          return Math.floor(97 + 3 * invertedOd) + 0.5
+        case 4:
+          return Math.floor(121 + 3 * invertedOd) + 0.5
+        case 5:
+          return Math.floor(158 + 3 * invertedOd) + 0.5
+      }
+      return 0
     },
     getJudgement(timing, multiplier = 1) {
       const absTiming = Math.abs(timing)
-      for(let i = 0; i < 6; i++) {
+      const missWindow = this.getTimingWindow(5) * multiplier
+      const okWindow = this.getTimingWindow(3) * multiplier
+      // Stable: pressing before the MISS window opens does nothing.
+      if(absTiming > missWindow) return null
+      // Stable has no late MEH/MISS hit windows; notes auto-miss after the OK window.
+      if(timing > okWindow) return null
+      for(let i = 0; i < 5; i++) {
         if(absTiming <= this.getTimingWindow(i) * multiplier) {
           return i
         }
       }
-      return null
+      // Early hits between the MEH and MISS windows are misses.
+      return timing < 0 ? 5 : null
     },
     clearNotes() {
       for(var queue of this.notes) {
