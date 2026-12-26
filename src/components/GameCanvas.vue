@@ -1130,6 +1130,46 @@ export default {
       const height = (image.naturalHeight || image.height || 0) * scale
       return { width, height }
     },
+    getImageVisibleBounds(image) {
+      if(!image) return null
+      const width = image.naturalWidth || image.width || 0
+      const height = image.naturalHeight || image.height || 0
+      if(!(width > 0 && height > 0)) return null
+      if(image._wmVisibleBounds) return image._wmVisibleBounds
+      const fallback = { x: 0, y: 0, w: width, h: height }
+      if(width > 2048 || height > 2048) return fallback
+      try {
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+        const context = canvas.getContext('2d', { willReadFrequently: true }) || canvas.getContext('2d')
+        if(!context) return fallback
+        context.drawImage(image, 0, 0)
+        const data = context.getImageData(0, 0, width, height).data
+        let minX = width
+        let minY = height
+        let maxX = -1
+        let maxY = -1
+        for(let y = 0; y < height; y++) {
+          const rowOffset = y * width * 4
+          for(let x = 0; x < width; x++) {
+            if(data[rowOffset + x * 4 + 3] > 8) {
+              if(x < minX) minX = x
+              if(x > maxX) maxX = x
+              if(y < minY) minY = y
+              if(y > maxY) maxY = y
+            }
+          }
+        }
+        if(maxX < minX || maxY < minY) return fallback
+        const bounds = { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 }
+        image._wmVisibleBounds = bounds
+        return bounds
+      } catch (err) {
+        void err
+        return fallback
+      }
+    },
     getComboCenter() {
       const W = this.canvas.width
       const H = this.canvas.height
@@ -1767,13 +1807,14 @@ export default {
         const receptorWidth = column.width
         // Legacy key sprites keep their native texture height and stretch to the column width.
         const receptorHeight = size.height * dimensionScale
-        const receptorStartX = column.x
-        let receptorBottom = this.canvas.height
-        if(this.isControlOverridden('hitPosition') && this.importedBaseControls &&
-           Number.isFinite(this.importedBaseControls.hitPosition)) {
-          receptorBottom -= (this.hitPosition - this.importedBaseControls.hitPosition) * this.canvas.height
-        }
-        const receptorStartY = receptorBottom - receptorHeight
+        const imageWidth = activeImage.naturalWidth || activeImage.width || 1
+        const imageHeight = activeImage.naturalHeight || activeImage.height || 1
+        const bounds = this.getImageVisibleBounds(activeImage) || { x: 0, y: 0, w: imageWidth, h: imageHeight }
+        const centerRatioX = (bounds.x + bounds.w / 2) / imageWidth
+        const centerRatioY = (bounds.y + bounds.h / 2) / imageHeight
+        // Align the visible artwork itself to the hit line rather than the transparent image padding.
+        const receptorStartX = column.x + column.width / 2 - centerRatioX * receptorWidth
+        const receptorStartY = layout.hitLineY - centerRatioY * receptorHeight
         this.context.save()
         if(this.skinData.rotate && this.skinData.rotate[this.keyMode]) {
           this.context.translate(receptorStartX + receptorWidth / 2, receptorStartY + receptorHeight / 2)
