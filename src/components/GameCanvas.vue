@@ -613,7 +613,7 @@ export default {
 
       this.canvas = document.getElementById('gameCanvas')
       this.context = this.canvas.getContext('2d')
-      this.resizeCanvas()
+      this.resizeCanvas(true)
 
       this.helperCanvas = document.createElement("canvas")
       this.helperContext = this.helperCanvas.getContext('2d')
@@ -630,9 +630,9 @@ export default {
       //this.addNotesInterval = setInterval(() => this.addNotes(), 1000.0)
       this.gameLoopInterval = setInterval(this.updateCanvas, 1000.0 / this.fps)
     },
-    updateCanvas() {
+    updateCanvas(skipGameplay = false) {
       let now = this.getNow()
-      if(this.playing && !this.paused) {
+      if(!skipGameplay && this.playing && !this.paused) {
         this.checkTimeSounds()
         this.syncAudioClock()
         this.checkMisses()
@@ -750,7 +750,26 @@ export default {
         this.playStartTime += driftMs * 0.25
       }
     },
-    resizeCanvas() {
+    resizeCanvas(immediate = false) {
+      if(!this.canvas) return
+      if(immediate) {
+        this.applyCanvasSize()
+        return
+      }
+      // Coalesce rapid resize/fullscreen events into a single resize + repaint so the
+      // canvas is never cleared for intermediate transition frames.
+      if(this._resizeFrame != null) return
+      const useRaf = typeof requestAnimationFrame === 'function'
+      this._resizeFrameUsesRaf = useRaf
+      const schedule = useRaf
+        ? (cb) => requestAnimationFrame(cb)
+        : (cb) => setTimeout(cb, 16)
+      this._resizeFrame = schedule(() => {
+        this._resizeFrame = null
+        this.applyCanvasSize()
+      })
+    },
+    applyCanvasSize() {
       if(!this.canvas) return
       const wrapper = this.canvas.parentElement || document.getElementById('canvasWrapper')
       const rect = wrapper && typeof wrapper.getBoundingClientRect === 'function'
@@ -767,6 +786,10 @@ export default {
         if(this.helperCanvas) {
           this.helperCanvas.width = width
           this.helperCanvas.height = height
+        }
+        // Repaint immediately after resizing the bitmap to avoid a blank/flicker frame.
+        if(this.helperCanvas && this.context) {
+          this.updateCanvas(true)
         }
       }
     },
@@ -3098,6 +3121,11 @@ export default {
     if(this._resizeObserver) {
       this._resizeObserver.disconnect()
       this._resizeObserver = null
+    }
+    if(this._resizeFrame != null) {
+      if(this._resizeFrameUsesRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this._resizeFrame)
+      else clearTimeout(this._resizeFrame)
+      this._resizeFrame = null
     }
 
     clearInterval(this.gameLoopInterval)
