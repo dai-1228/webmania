@@ -311,19 +311,19 @@ export default {
         }
         // Ordered hit policy: the next object locks the previous one out once it has started.
         if(!(nowRelative < nextStart)) continue
-        if(note.objectName === 'longnote') {
-          this.handleHoldPress(column, note, nowRelative, now)
-        } else {
-          this.handleNotePress(column, note, nowRelative, now)
-        }
+        const handled = note.objectName === 'longnote'
+          ? this.handleHoldPress(column, note, nowRelative, now)
+          : this.handleNotePress(column, note, nowRelative, now)
+        // One key press can only apply one judgement; stop once a handler consumes it.
+        if(handled) break
       }
       this.cleanupColumnQueue(column)
     },
     handleNotePress(column, note, nowRelative, now) {
       const offset = nowRelative - note.startTime
-      if(Math.abs(offset) > this.getTimingWindow(5)) return
+      if(Math.abs(offset) > this.getTimingWindow(5)) return false
       const judgement = this.getJudgement(offset)
-      if(judgement == null) return
+      if(judgement == null) return false
       note.completed = true
       this.recordBasicJudgement(column, judgement, offset, now, { effect: judgement !== 5 })
       if(judgement !== 5) {
@@ -332,16 +332,18 @@ export default {
         }
         this.applyNoteLock(column, note.startTime, now)
       }
+      return true
     },
     handleHoldPress(column, note, nowRelative, now) {
       const mehWindow = this.getTimingWindow(4)
       const tailOffsetRaw = nowRelative - note.endTime
       // Matches DrawableHoldNote.OnPressed's late-start guard.
-      if(tailOffsetRaw > 0 && tailOffsetRaw > mehWindow) return
+      if(tailOffsetRaw > 0 && tailOffsetRaw > mehWindow) return false
       const headOffset = nowRelative - note.startTime
-      if(headOffset < -this.getTimingWindow(5)) return
+      if(headOffset < -this.getTimingWindow(5)) return false
       note.holding = true
       note.pressed = true
+      let appliedHeadResult = false
       if(!note.headJudged) {
         const judgement = this.getJudgement(headOffset)
         if(judgement != null) {
@@ -358,8 +360,10 @@ export default {
             }
             this.applyNoteLock(column, note.startTime, now)
           }
+          appliedHeadResult = true
         }
       }
+      return appliedHeadResult
     },
     handleColumnRelease(column, now) {
       const queue = this.notes && this.notes[column]
@@ -428,6 +432,25 @@ export default {
         if(!front || front.completed) queue.shift()
         else break
       }
+      // Also remove completed notes that were hit out of order behind an earlier active note.
+      if(typeof queue.removeOne === 'function') {
+        for(let i = queue.length - 1; i >= 0; i--) {
+          const note = queue.peekAt(i)
+          if(!note || note.completed) queue.removeOne(i)
+        }
+      } else {
+        const kept = []
+        let hasCompleted = false
+        for(let i = 0; i < queue.length; i++) {
+          const note = queue.peekAt(i)
+          if(!note || note.completed) hasCompleted = true
+          else kept.push(note)
+        }
+        if(hasCompleted && typeof queue.clear === 'function' && typeof queue.push === 'function') {
+          queue.clear()
+          for(const note of kept) queue.push(note)
+        }
+      }
     },
     applyNoteLock(column, targetTime, now) {
       const queue = this.notes && this.notes[column]
@@ -442,29 +465,27 @@ export default {
         if(!note || note.completed) continue
         const endTime = note.objectName === 'longnote' ? note.endTime : note.startTime
         if(endTime >= targetTime) break
-        if(note.objectName === 'longnote') {
-          if(!note.headJudged) {
-            note.headJudged = true
-            note.headJudgement = 5
-            note.headMissed = true
-            note.missed = true
-            this.recordBasicJudgement(column, 5, missOffset, now, { effect: false, pushOffset: false })
-          }
-          if(!note.tailJudged) {
-            note.tailJudged = true
-            note.tailJudgement = 5
-            note.tailMissed = true
-            note.missed = true
-            this.recordBasicJudgement(column, 5, missOffset, now, { effect: false, pushOffset: false })
-          }
-          this.judgeHoldBody(note, false)
-          note.holding = false
-          note.pressed = false
-          note.completed = true
-        } else {
-          note.completed = true
+        // Only force-finish an actively held long note; normal/unheld notes are left for
+        // their regular late-miss timing so one key press cannot wipe out many notes.
+        if(note.objectName !== 'longnote' || !note.holding) continue
+        if(!note.headJudged) {
+          note.headJudged = true
+          note.headJudgement = 5
+          note.headMissed = true
+          note.missed = true
           this.recordBasicJudgement(column, 5, missOffset, now, { effect: false, pushOffset: false })
         }
+        if(!note.tailJudged) {
+          note.tailJudged = true
+          note.tailJudgement = 5
+          note.tailMissed = true
+          note.missed = true
+          this.recordBasicJudgement(column, 5, missOffset, now, { effect: false, pushOffset: false })
+        }
+        this.judgeHoldBody(note, false)
+        note.holding = false
+        note.pressed = false
+        note.completed = true
       }
       this.cleanupColumnQueue(column)
     },
