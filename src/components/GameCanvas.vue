@@ -294,28 +294,39 @@ export default {
       const queue = this.notes && this.notes[column]
       if(!queue || queue.length === 0) return
       const nowRelative = now - this.playStartTime
-      const active = []
+      const maxFutureStart = nowRelative + this.getTimingWindow(5)
+      // Only inspect notes near the front of the queue instead of scanning the whole map.
+      let activeIndex = -1
       for(let i = 0; i < queue.length; i++) {
         const note = queue.peekAt(i)
-        if(note && !note.completed) active.push(note)
+        if(note && !note.completed) {
+          activeIndex = i
+          break
+        }
       }
-      for(let i = 0; i < active.length; i++) {
-        const note = active[i]
-        if(!note || note.completed) continue
+      while(activeIndex >= 0 && activeIndex < queue.length) {
+        const note = queue.peekAt(activeIndex)
+        if(!note) break
+        if(note.startTime > maxFutureStart) break
+        let nextActiveIndex = -1
         let nextStart = Infinity
-        for(let j = i + 1; j < active.length; j++) {
-          if(active[j] && !active[j].completed) {
-            nextStart = active[j].startTime
+        for(let j = activeIndex + 1; j < queue.length; j++) {
+          const candidate = queue.peekAt(j)
+          if(candidate && !candidate.completed) {
+            nextActiveIndex = j
+            nextStart = candidate.startTime
             break
           }
         }
         // Ordered hit policy: the next object locks the previous one out once it has started.
-        if(!(nowRelative < nextStart)) continue
-        const handled = note.objectName === 'longnote'
-          ? this.handleHoldPress(column, note, nowRelative, now)
-          : this.handleNotePress(column, note, nowRelative, now)
-        // One key press can only apply one judgement; stop once a handler consumes it.
-        if(handled) break
+        if(nowRelative < nextStart) {
+          const handled = note.objectName === 'longnote'
+            ? this.handleHoldPress(column, note, nowRelative, now)
+            : this.handleNotePress(column, note, nowRelative, now)
+          // One key press can only apply one judgement; stop once a handler consumes it.
+          if(handled) break
+        }
+        activeIndex = nextActiveIndex
       }
       this.cleanupColumnQueue(column)
     },
@@ -432,9 +443,11 @@ export default {
         if(!front || front.completed) queue.shift()
         else break
       }
-      // Also remove completed notes that were hit out of order behind an earlier active note.
+      // Remove nearby completed notes that were hit out of order behind an earlier active note.
+      // Keep this bounded so cleanup stays O(1) on long maps.
+      const scanLimit = Math.min(queue.length, 64)
       if(typeof queue.removeOne === 'function') {
-        for(let i = queue.length - 1; i >= 0; i--) {
+        for(let i = scanLimit - 1; i >= 0; i--) {
           const note = queue.peekAt(i)
           if(!note || note.completed) queue.removeOne(i)
         }
@@ -455,13 +468,10 @@ export default {
     applyNoteLock(column, targetTime, now) {
       const queue = this.notes && this.notes[column]
       if(!queue) return
-      const active = []
+      const missOffset = -this.getTimingWindow(4)
+      // Stop at the first active note that ends at/after the target instead of copying the whole queue.
       for(let i = 0; i < queue.length; i++) {
         const note = queue.peekAt(i)
-        if(note && !note.completed) active.push(note)
-      }
-      const missOffset = -this.getTimingWindow(4)
-      for(const note of active) {
         if(!note || note.completed) continue
         const endTime = note.objectName === 'longnote' ? note.endTime : note.startTime
         if(endTime >= targetTime) break
@@ -712,7 +722,8 @@ export default {
       let now = this.getNow()
       let elapsedMs = now - this.playStartTime
       for(let timeSound of this.timeSounds) {
-        if(timeSound.start || elapsedMs < (timeSound.startTime + this.audioOffset) / this.songRate) continue
+        if(timeSound.start) continue
+        if(elapsedMs < (timeSound.startTime + this.audioOffset) / this.songRate) break
         let hitSound = this.hitSounds[timeSound.name]
         if(hitSound == null) {
           timeSound.start = true
@@ -2603,6 +2614,9 @@ export default {
         }
 
         let hitSoundFormats = event.detail.hitSoundFormats || {}
+        let mainAudioName = event.detail.beatmap.audioFilename
+        // Stream long main songs instead of decoding hundreds of MB of PCM into Web Audio.
+        const useHtml5MainAudio = this.length > 3 * 60 * 1000
         for(let hitSound of Object.entries(event.detail.hitSounds)) {
           if(hitSound[1] == null || (usedHitSounds != null && !usedHitSounds.has(hitSound[0])))
             continue
@@ -2613,10 +2627,12 @@ export default {
             if(extension != null)
               format = extension[1].toLowerCase()
           }
+          const isMainAudio = mainAudioName != null && hitSound[0] === mainAudioName
           let howl = new Howl({
             src: [hitSound[1]],
             rate: this.songRate,
             format: format != null ? [format] : undefined,
+            html5: useHtml5MainAudio && isMainAudio,
           })
           howl.once('loaderror', () => {
             if(this.hitSounds[hitSound[0]] === howl)
@@ -2645,7 +2661,6 @@ export default {
         }
         this.timeSounds.sort((a,b) => a.startTime - b.startTime)
 
-        let mainAudioName = event.detail.beatmap.audioFilename
         this.mainTimeSound = mainAudioName != null
           ? (this.timeSounds.find((ts) => ts.name === mainAudioName && this.hitSounds[ts.name] != null) || null)
           : null
