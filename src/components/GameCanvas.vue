@@ -1181,6 +1181,26 @@ export default {
       this.context.fillRect(x, y, width, height)
       this.context.restore()
     },
+    getImportedBodySlice(image, neededRows) {
+      const width = image.naturalWidth || image.width || 0
+      const height = image.naturalHeight || image.height || 0
+      if(!(width > 0 && height > 0)) return null
+      if(height <= 2048) return image
+      const rows = Math.min(height, Math.max(1, Math.ceil(neededRows)))
+      if(image._wmBodySlice && image._wmBodySliceHeight >= rows) return image._wmBodySlice
+      const targetHeight = Math.min(height, Math.max(512, Math.ceil(rows / 256) * 256))
+      if(!image._wmBodySlice || image._wmBodySliceHeight < targetHeight) {
+        const slice = document.createElement('canvas')
+        slice.width = width
+        slice.height = targetHeight
+        const sliceContext = slice.getContext('2d')
+        if(!sliceContext) return image
+        sliceContext.drawImage(image, 0, 0, width, targetHeight, 0, 0, width, targetHeight)
+        image._wmBodySlice = slice
+        image._wmBodySliceHeight = targetHeight
+      }
+      return image._wmBodySlice
+    },
     getImageDisplaySize(image) {
       if(!image) return { width: 0, height: 0 }
       const scale = image._wmDisplayScale || 1
@@ -2130,12 +2150,39 @@ export default {
                 ctx.drawImage(lnBodyImage, columnX, bodyTop, noteWidth, bodyHeight)
               } else {
                 // LegacyBodyPiece's non-stretch mode stretches the body texture to at least
-                // 32800 stage units and clips it to the hold note bounds.
+                // 32800 stage units and clips it to the hold note bounds. Draw only the
+                // visible source slice and use a cropped cache for huge body textures so
+                // Canvas2D doesn't re-process 40000px images every frame.
                 const drawHeight = Math.max(bodyHeight, 32800 * unit)
-                ctx.beginPath()
-                ctx.rect(columnX, bodyTop, noteWidth, bodyHeight)
-                ctx.clip()
-                ctx.drawImage(lnBodyImage, columnX, bodyTop, noteWidth, drawHeight)
+                const imageWidth = lnBodyImage.naturalWidth || lnBodyImage.width || 0
+                const imageHeight = lnBodyImage.naturalHeight || lnBodyImage.height || 0
+                if(imageWidth > 0 && imageHeight > 0) {
+                  const scaleY = imageHeight / drawHeight
+                  const visibleTop = Math.max(0, bodyTop)
+                  const visibleBottom = Math.min(this.canvas.height, bodyTop + bodyHeight)
+                  const destHeight = visibleBottom - visibleTop
+                  if(destHeight > 0) {
+                    const sourceY = (visibleTop - bodyTop) * scaleY
+                    const sourceHeight = Math.min(imageHeight - sourceY, destHeight * scaleY)
+                    if(sourceHeight > 0) {
+                      const neededRows = Math.ceil(sourceY + sourceHeight) + 1
+                      const sourceImage = this.getImportedBodySlice(lnBodyImage, neededRows)
+                      if(sourceImage) {
+                        ctx.drawImage(
+                          sourceImage,
+                          0,
+                          sourceY,
+                          imageWidth,
+                          sourceHeight,
+                          columnX,
+                          visibleTop,
+                          noteWidth,
+                          destHeight
+                        )
+                      }
+                    }
+                  }
+                }
               }
               ctx.restore()
             }
@@ -2983,6 +3030,17 @@ export default {
       skinData.lnCapImages = lnTailImages
       skinData.receptorImages = receptorImages
       skinData.receptorDownImages = receptorDownImages
+
+      // Pre-crop huge LN body textures once at skin load instead of hitching on first LN.
+      const prewarmedBodies = new Set()
+      for(const image of lnBodyImages) {
+        if(!image || prewarmedBodies.has(image)) continue
+        prewarmedBodies.add(image)
+        const height = image.naturalHeight || image.height || 0
+        if(height > 2048) {
+          this.getImportedBodySlice(image, Math.min(height, 1024))
+        }
+      }
 
       const buildLighting = (type) => {
         const spec = modeAssets[type] || {}
