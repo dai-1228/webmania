@@ -2675,12 +2675,16 @@ export default {
               format = extension[1].toLowerCase()
           }
           const isMainAudio = mainAudioName != null && hitSound[0] === mainAudioName
+          const useHtml5 = useHtml5MainAudio && isMainAudio
           let howl = new Howl({
             src: [hitSound[1]],
             rate: this.songRate,
             format: format != null ? [format] : undefined,
-            html5: useHtml5MainAudio && isMainAudio,
+            html5: useHtml5,
           })
+          if(useHtml5) {
+            this.disableHtml5PitchPreservation(howl)
+          }
           howl.once('loaderror', () => {
             if(this.hitSounds[hitSound[0]] === howl)
               this.hitSounds[hitSound[0]] = null
@@ -2748,6 +2752,29 @@ export default {
           this.startSongTimeout = setTimeout(startWhenReady, 15000)
         }
       }
+    },
+    disableHtml5PitchPreservation(howl) {
+      if(!howl) return
+      const apply = (id) => {
+        const sound = id != null && typeof howl._soundById === 'function'
+          ? howl._soundById(id)
+          : null
+        const node = sound && sound._node
+        if(!node) return
+        if('preservesPitch' in node) node.preservesPitch = false
+        if('mozPreservesPitch' in node) node.mozPreservesPitch = false
+        if('webkitPreservesPitch' in node) node.webkitPreservesPitch = false
+      }
+      if(Array.isArray(howl._sounds)) {
+        for(const sound of howl._sounds) apply(sound._id)
+      }
+      howl.on('load', () => {
+        if(Array.isArray(howl._sounds)) {
+          for(const sound of howl._sounds) apply(sound._id)
+        }
+      })
+      howl.on('play', apply)
+      howl.on('rate', apply)
     },
     startSong() {
       if(this.startSongTimeout != null) {
