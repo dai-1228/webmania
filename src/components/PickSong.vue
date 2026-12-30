@@ -26,6 +26,7 @@
             <img class="beatmap-image" :src="innerDifficulties[selectedDifficulty].image"/>
             <div class="mx-4">
               <div>{{ $t('picksong.starrating') }}: {{ innerDifficulties[selectedDifficulty].starRating.toFixed(2) }}</div>
+              <div v-if="danLabel">{{ $t('picksong.dan') }}: {{ danLabel }}<span v-if="danNumeric"> ({{ danNumeric }})</span></div>
               <div>{{ $t('picksong.length') }}: {{ innerDifficulties[selectedDifficulty].beatmap.length / songRate | time }}</div>
               <div>{{ $t('picksong.bpm') }}: {{ (innerDifficulties[selectedDifficulty].beatmap.bpm * songRate).toFixed(0) }}</div>
               <!--div>{{ $t('picksong.timingwindows') }}: {{ innerDifficulties[selectedDifficulty].beatmap.timingWindows }}</div-->
@@ -86,6 +87,7 @@
 
 <script>
 import StarRating from '../plugins/star-rating'
+import Xdc1 from '../plugins/xdc1'
 import { mapActions, mapGetters } from 'vuex';
 
 export default {
@@ -102,6 +104,8 @@ export default {
       selectedDifficulty: 0,
       songRate: 1,
       timingWindows: 0,
+      danLabel: '',
+      danNumeric: '',
       songRateRules: [
         v  => !isNaN(Number(v)) ? true : this.$t('rules.number'),
         v  => v >= 0.1 && v <= 20 ? true : this.$t('rules.value', {min: 0.1, max: 20}),
@@ -188,6 +192,7 @@ export default {
     changeDifficulty(index) {
       this.selectedDifficulty = index
       this.timingWindows = this.innerDifficulties[this.selectedDifficulty].beatmap.timingWindows
+      this.updateDan()
     },
     calcStarRatings() {
       if(this.innerDifficulties[this.selectedDifficulty] != null)
@@ -196,6 +201,23 @@ export default {
         difficulty.starRating = StarRating.getStarRating(difficulty.beatmap.notes, parseInt(difficulty.beatmap.keys), this.songRate)
       }
       this.innerDifficulties.sort((difficulty1, difficulty2) => difficulty1.starRating - difficulty2.starRating)
+      this.updateDan()
+    },
+    updateDan() {
+      this.danLabel = ''
+      this.danNumeric = ''
+      let difficulty = this.innerDifficulties[this.selectedDifficulty]
+      if(difficulty == null) return
+      if(parseInt(difficulty.beatmap.keys) !== 4) return
+      try {
+        let result = Xdc1.calculate(difficulty.beatmap.notes, this.songRate)
+        if(result != null && result.dan != null) {
+          this.danLabel = result.dan.label
+          this.danNumeric = result.dan.numeric
+        }
+      } catch(err) {
+        console.log('Dan calculation failed', err)
+      }
     },
     playSong() {
       this.$emit('close')
