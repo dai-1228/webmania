@@ -735,6 +735,10 @@ export default {
         let seekSeconds = Math.max(0, (elapsedMs * this.songRate - timeSound.startTime - this.audioOffset) / 1000)
         timeSound.start = true
         if(seekSeconds >= hitSound.duration()) continue
+        if(timeSound === this.mainTimeSound) {
+          this._lastHtml5AudioPos = null
+          this._lastHtml5SeekTime = null
+        }
         timeSound.id = hitSound.play()
         if(timeSound.id != null) {
           let seekThreshold = timeSound === this.mainTimeSound ? 0.025 : 0.005
@@ -755,6 +759,27 @@ export default {
       let expectedElapsedMs = (this.mainTimeSound.startTime + this.audioOffset + audioPosSec * 1000) / this.songRate
       let actualElapsedMs = now - this.playStartTime
       let driftMs = actualElapsedMs - expectedElapsedMs
+      if(!mainSound._webAudio) {
+        // HTML5 audio can take a moment to start or buffer. Keep the chart on the
+        // performance clock and only seek the audio to catch up; never freeze the notes.
+        const lastPos = this._lastHtml5AudioPos
+        const progressing = audioPosSec > 0.01 || (lastPos != null && audioPosSec > lastPos + 0.0005)
+        this._lastHtml5AudioPos = audioPosSec
+        if(!progressing) return
+        const threshold = this._lastHtml5SeekTime == null ? 25 : 120
+        if(Math.abs(driftMs) > threshold) {
+          const lastSeek = this._lastHtml5SeekTime == null ? -Infinity : this._lastHtml5SeekTime
+          if(now - lastSeek > 500) {
+            const targetSec = Math.max(0, (actualElapsedMs * this.songRate - this.mainTimeSound.startTime - this.audioOffset) / 1000)
+            const duration = mainSound.duration()
+            if(!(duration > 0) || targetSec < duration) {
+              this._lastHtml5SeekTime = now
+              mainSound.seek(targetSec, this.mainTimeSound.id)
+            }
+          }
+        }
+        return
+      }
       if(Math.abs(driftMs) > 15) {
         this.playStartTime += driftMs
       } else if(Math.abs(driftMs) > 1) {
@@ -2782,6 +2807,8 @@ export default {
         this.startSongTimeout = null
       }
       if(this.playing) return
+      this._lastHtml5AudioPos = null
+      this._lastHtml5SeekTime = null
       let now = this.getNow()
       let leadInTime = Math.max(this.countdownTime, (this.difficulty && this.difficulty.beatmap && this.difficulty.beatmap.audioLeadIn) || 0)
       this.loading = false
