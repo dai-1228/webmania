@@ -38,7 +38,7 @@
           
           <div class="d-flex flex-wrap justify-center">
           <v-btn
-            class="ma-2 difficulty-button"
+            class="ma-2"
             large
             fab
             v-for="(key, index) in innerDifficulties"
@@ -244,12 +244,5 @@ export default {
 .difficulty-image {
     width: 48px;
     height: 48px;
-}
-.difficulty-button {
-    background-color: transparent !important;
-    box-shadow: none !important;
-}
-.difficulty-button::after {
-    box-shadow: none !important;
 }
 </style>
