@@ -913,14 +913,6 @@ export default {
       }
       this.context.globalAlpha = 1.0;
 
-      const importedLayout = this.getImportedConfig() ? this.getPlayfieldLayout() : null
-      const laneLeft = importedLayout ? importedLayout.playfieldLeft : this.canvas.width / 2 - this.columnSize * this.keyMode * this.canvas.width / 2
-      const laneWidth = importedLayout ? importedLayout.playfieldWidth : this.columnSize * this.keyMode * this.canvas.width
-      this.context.fillStyle = 'black'
-      this.context.beginPath();
-      this.context.rect(laneLeft, 0, laneWidth, this.canvas.height);
-      this.context.closePath();
-      this.context.fill();
       /*} else {
         /*let now = Date.now()
         if(!this.lastFrameTime)
@@ -1187,11 +1179,10 @@ export default {
       return fallback
     },
     getImportedLaneBackgroundColour(columnIndex) {
-      const colour = this.getConfigColour('Colour' + (columnIndex + 1), [0, 0, 0, 255])
-      let alpha = colour[3] / 255
-      if(colour[3] === 0) alpha = 0
-      else alpha = alpha * alpha
-      // The lane is always backed by opaque black from drawBackground/clear.
+      const colour = this.getConfigColour('Colour' + (columnIndex + 1), [0, 0, 0, 0])
+      if(colour[3] === 0) return null
+      if(colour[0] === 0 && colour[1] === 0 && colour[2] === 0) return null
+      const alpha = (colour[3] / 255) * (colour[3] / 255)
       return [
         Math.round(colour[0] * alpha),
         Math.round(colour[1] * alpha),
@@ -1201,6 +1192,7 @@ export default {
     fillImportedNoteBacking(columnIndex, x, y, width, height) {
       if(!(width > 0 && height > 0)) return
       const colour = this.getImportedLaneBackgroundColour(columnIndex)
+      if(!colour) return
       this.context.save()
       this.context.fillStyle = `rgb(${colour[0]},${colour[1]},${colour[2]})`
       this.context.fillRect(x, y, width, height)
@@ -1387,9 +1379,10 @@ export default {
 
       for(let i = 0; i < layout.columns.length; i++) {
         const column = layout.columns[i]
-        const backgroundColour = this.getConfigColour('Colour' + (i + 1), [0, 0, 0, 255])
+        const backgroundColour = this.getConfigColour('Colour' + (i + 1), [0, 0, 0, 0])
         let backgroundAlpha = backgroundColour[3] / 255
         if(backgroundColour[3] === 0) backgroundAlpha = 0
+        else if(backgroundColour[0] === 0 && backgroundColour[1] === 0 && backgroundColour[2] === 0) backgroundAlpha = 0
         else backgroundAlpha = backgroundAlpha * backgroundAlpha
         if(backgroundAlpha > 0) {
           this.context.save()
