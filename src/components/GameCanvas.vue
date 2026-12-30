@@ -2687,8 +2687,6 @@ export default {
 
         let hitSoundFormats = event.detail.hitSoundFormats || {}
         let mainAudioName = event.detail.beatmap.audioFilename
-        // Stream long main songs instead of decoding hundreds of MB of PCM into Web Audio.
-        const useHtml5MainAudio = this.length > 3 * 60 * 1000
         for(let hitSound of Object.entries(event.detail.hitSounds)) {
           if(hitSound[1] == null || (usedHitSounds != null && !usedHitSounds.has(hitSound[0])))
             continue
@@ -2699,15 +2697,12 @@ export default {
             if(extension != null)
               format = extension[1].toLowerCase()
           }
-          const isMainAudio = mainAudioName != null && hitSound[0] === mainAudioName
-          const useHtml5 = useHtml5MainAudio && isMainAudio
           let howl = new Howl({
             src: [hitSound[1]],
             rate: this.songRate,
             format: format != null ? [format] : undefined,
-            html5: useHtml5,
           })
-          if(useHtml5) {
+          if(!howl._webAudio) {
             this.disableHtml5PitchPreservation(howl)
           }
           howl.once('loaderror', () => {
