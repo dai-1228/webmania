@@ -3,7 +3,7 @@ import OJNParser from '../plugins/ojn-parser'
 import OJMParser from '../plugins/ojm-parser'
 import BeatmaniaParser from '../plugins/beatmania-parser'
 import StepmaniaParser from '../plugins/stepmania-parser'
-import * as fflate from 'fflate';
+import { readZipDirectory, extractZipEntry } from './zip-reader'
 
 var mimeTypes = {
   aac: 'audio/aac',
@@ -32,13 +32,17 @@ var releaseObjectUrls = function() {
   objectUrls.clear()
 }
 
+var getMimeType = function(fileName) {
+  let extension = fileName.match(/\.([a-zA-Z0-9]+)$/)
+  return extension != null ? (mimeTypes[extension[1].toLowerCase()] || null) : null
+}
+
 var createObjectUrl = function(data, fileName) {
+  let type = getMimeType(fileName)
   let blob
   if(data instanceof Blob) {
-    blob = data
+    blob = (type != null && !data.type) ? new Blob([data], { type: type }) : data
   } else {
-    let extension = fileName.match(/\.([a-zA-Z0-9]+)$/)
-    let type = extension != null ? mimeTypes[extension[1].toLowerCase()] : null
     blob = type != null ? new Blob([data], { type: type }) : new Blob([data])
   }
   let url = URL.createObjectURL(blob)
@@ -71,27 +75,28 @@ var isNeededFile = function(fileName, neededFiles) {
   return neededFiles.has(getBaseName(fileName)) || neededFiles.has(getStem(fileName))
 }
 
-var indexZip = function(zipContent) {
+var indexZipEntries = function(entries) {
   let index = {
     exact: new Map(),
     baseNames: new Map(),
     stems: new Map(),
   }
-  for(let fileName of Object.keys(zipContent)) {
+  for(let entry of entries) {
+    let fileName = entry.name
     let normalizedName = fileName.replace(/\\/g, '/').toLowerCase()
     if(!index.exact.has(normalizedName))
-      index.exact.set(normalizedName, fileName)
+      index.exact.set(normalizedName, entry)
     let baseName = getBaseName(fileName)
     if(!index.baseNames.has(baseName))
-      index.baseNames.set(baseName, fileName)
+      index.baseNames.set(baseName, entry)
     let stem = getStem(fileName)
     if(!index.stems.has(stem))
-      index.stems.set(stem, fileName)
+      index.stems.set(stem, entry)
   }
   return index
 }
 
-var findFileInZip = function(fileName, zipIndex) {
+var findEntryInZip = function(fileName, zipIndex) {
   if(fileName == null) return null
   let normalizedName = fileName.replace(/\\/g, '/').toLowerCase()
   return zipIndex.exact.get(normalizedName)
@@ -175,17 +180,17 @@ var readDirectory = async function(reader) {
 }
 
 var readAllFileEntries = async function(fileEntries) {
-  let files = []
-  for(let fileEntry of fileEntries) {
-    if(fileEntry == null) continue
+  let entries = (fileEntries || []).filter(fileEntry => fileEntry != null)
+  let results = await Promise.all(entries.map(async function(fileEntry) {
     if(fileEntry.isFile) {
-      files.push(await readFileEntry(fileEntry))
+      return await readFileEntry(fileEntry)
     } else if(fileEntry.isDirectory) {
-      let fileEntries = await getFileEntriesFromDirectory(fileEntry);
-      files.push({ name: fileEntry.name, files: await readAllFileEntries(fileEntries) })
+      let children = await getFileEntriesFromDirectory(fileEntry)
+      return { name: fileEntry.name, files: await readAllFileEntries(children) }
     }
-  }
-  return files
+    return null
+  }))
+  return results.filter(file => file != null)
 }
 
 var readFileEntry = async function(fileEntry) {
@@ -195,6 +200,9 @@ var readFileEntry = async function(fileEntry) {
 }
 
 var readFileAsArrayBuffer = async function(file) {
+  if(file && typeof file.arrayBuffer === 'function') {
+    return await file.arrayBuffer()
+  }
   return new Promise((resolve, reject) => {
       let fileReader = new FileReader();
       fileReader.onload = (e) => resolve(e.target.result);
@@ -203,27 +211,23 @@ var readFileAsArrayBuffer = async function(file) {
   });
 }
 
-var unzipFile = async function(zip, filter) {
-  return new Promise((resolve, reject) => {
-      let options = filter == null ? {} : { filter: filter }
-      fflate.unzip(new Uint8Array(zip), options, (err, unzipped) => !err ? resolve(unzipped) : reject(err));
-  });
-}
-
 var processBeatmaniaFolder = async function(files) {
-  var difficultyFiles = []
-  for(let file of files) {
-    if(file.name.match(/\.bms$/i) != null || file.name.match(/\.bme$/i) != null || file.name.match(/\.bml$/i) != null || file.name.match(/\.pms$/i) != null) {
-      difficultyFiles.push(file)
-    }
-  }
+  var difficultyFiles = files.filter(file =>
+    file.name.match(/\.(bms|bme|bml|pms)$/i) != null)
   let difficulties = []
   let hitSounds = {}
   let hitSoundFormats = {}
   let backgrounds = {}
   var enc = new TextDecoder('utf-8');
-  for(var difficultyFile of difficultyFiles) {
-    let beatmap = BeatmaniaParser.parseContent(enc.decode(await readFileAsArrayBuffer(difficultyFile)), difficultyFile.name.match(/\.([a-zA-Z0-9]+)$/i)[1])
+  let beatmaps = await Promise.all(difficultyFiles.map(async function(difficultyFile) {
+    try {
+      return BeatmaniaParser.parseContent(enc.decode(await readFileAsArrayBuffer(difficultyFile)), difficultyFile.name.match(/\.([a-zA-Z0-9]+)$/i)[1])
+    } catch(err) {
+      console.log(err)
+      return null
+    }
+  }))
+  for(let beatmap of beatmaps) {
     if(beatmap == null) continue
     let difficulty = await processDifficulty(files, beatmap, hitSounds, backgrounds, hitSoundFormats)
     if(difficulty)
@@ -233,24 +237,22 @@ var processBeatmaniaFolder = async function(files) {
 }
 
 var processStepmaniaFolder = async function(files) {
-  var difficultyFiles = []
-  for(let file of files) {
-    if(file.name.match(/\.sm$/i) != null || file.name.match(/\.ssc$/i) != null) {
-      difficultyFiles.push(file)
-    }
-  }
+  var difficultyFiles = files.filter(file =>
+    file.name.match(/\.(sm|ssc)$/i) != null)
   let difficulties = []
   let hitSounds = {}
   let hitSoundFormats = {}
   let backgrounds = {}
   var enc = new TextDecoder('utf-8');
-  for(var difficultyFile of difficultyFiles) {
-    let beatmaps
+  let parsed = await Promise.all(difficultyFiles.map(async function(difficultyFile) {
     try {
-    beatmaps = StepmaniaParser.parseContent(enc.decode(await readFileAsArrayBuffer(difficultyFile)))
+      return StepmaniaParser.parseContent(enc.decode(await readFileAsArrayBuffer(difficultyFile)))
     } catch(err) {
       console.log(err)
+      return []
     }
+  }))
+  for(let beatmaps of parsed) {
     for(let beatmap of beatmaps) {
       let difficulty = await processDifficulty(files, beatmap, hitSounds, backgrounds, hitSoundFormats)
       if(difficulty)
@@ -261,19 +263,21 @@ var processStepmaniaFolder = async function(files) {
 }
 
 var processOsuFolder = async function(files) {
-  var difficultyFiles = []
-  for(let file of files) {
-    if(file.name.match(/\.osu$/i) != null) {
-      difficultyFiles.push(file)
-    }
-  }
+  var difficultyFiles = files.filter(file => file.name.match(/\.osu$/i) != null)
   let difficulties = []
   let hitSounds = {}
   let hitSoundFormats = {}
   let backgrounds = {}
   var enc = new TextDecoder('utf-8');
-  for(var difficultyFile of difficultyFiles) {
-    let beatmap = OsuParser.parseContent(enc.decode(await readFileAsArrayBuffer(difficultyFile)))
+  let beatmaps = await Promise.all(difficultyFiles.map(async function(difficultyFile) {
+    try {
+      return OsuParser.parseContent(enc.decode(await readFileAsArrayBuffer(difficultyFile)))
+    } catch(err) {
+      console.log(err)
+      return null
+    }
+  }))
+  for(let beatmap of beatmaps) {
     if(beatmap == null) continue
     let difficulty = await processDifficulty(files, beatmap, hitSounds, backgrounds, hitSoundFormats)
     if(difficulty)
@@ -332,29 +336,29 @@ var processO2jamFolder = async function(files) {
 }
 
 var processOsz = async function(file) {
-  let zipFile
+  let entries
   try {
-    zipFile = await readFileAsArrayBuffer(file)
+    entries = await readZipDirectory(file)
   } catch(err) {
     throw 'corruptosz'
   }
 
-  // Only decompress the chart files first. The rest of the archive (song,
-  // hitsounds, backgrounds) can be far larger and is filtered below.
-  let difficultyFiles
-  try {
-    difficultyFiles = await unzipFile(zipFile, (entry) => /\.osu$/i.test(entry.name))
-  } catch(err) {
-    throw 'corruptosz'
-  }
+  // Read only the chart files first. Song audio, backgrounds and hitsounds are
+  // extracted lazily from their own slices of the archive.
+  let osuEntries = entries.filter(entry => /\.osu$/i.test(entry.name))
+  if(osuEntries.length == 0) return []
 
-  let beatmaps = []
   var enc = new TextDecoder('utf-8');
-  for(let filename of Object.keys(difficultyFiles)) {
-    let beatmap = OsuParser.parseContent(enc.decode(difficultyFiles[filename]))
-    if(beatmap != null)
-      beatmaps.push(beatmap)
-  }
+  let parsedBeatmaps = await Promise.all(osuEntries.map(async function(entry) {
+    try {
+      let data = await extractZipEntry(file, entry, false)
+      return OsuParser.parseContent(enc.decode(data))
+    } catch(err) {
+      console.log(err)
+      return null
+    }
+  }))
+  let beatmaps = parsedBeatmaps.filter(beatmap => beatmap != null)
   if(beatmaps.length == 0) return []
 
   let neededFiles = new Set()
@@ -364,46 +368,44 @@ var processOsz = async function(file) {
     addNeededFile(beatmap.backgroundFilename, neededFiles)
   }
 
-  let zipContent
-  try {
-    zipContent = await unzipFile(zipFile, (entry) => isNeededFile(entry.name, neededFiles))
-  } catch(err) {
-    throw 'corruptosz'
+  let neededEntries = entries.filter(entry => isNeededFile(entry.name, neededFiles))
+  let zipIndex = indexZipEntries(neededEntries)
+  let entryUrls = new Map()
+  let getEntryUrl = async function(entry) {
+    let url = entryUrls.get(entry)
+    if(url != null) return url
+    let blob = await extractZipEntry(file, entry, true, getMimeType(entry.name))
+    url = createObjectUrl(blob, entry.name)
+    entryUrls.set(entry, url)
+    return url
   }
 
-  let zipIndex = indexZip(zipContent)
   let difficulties = []
   let hitSounds = {}
   let hitSoundFormats = {}
   let backgrounds = {}
-  let createdUrls = 0
   for(let beatmap of beatmaps) {
     let image
     try {
       for(let hitSoundFilename of beatmap.hitSoundsFilenames) {
         if(hitSounds[hitSoundFilename]) continue
-        let hitSoundFile = findFileInZip(hitSoundFilename, zipIndex)
-        if(hitSoundFile != null) {
-          hitSounds[hitSoundFilename] = createObjectUrl(zipContent[hitSoundFile], hitSoundFile)
-          let format = getExtension(hitSoundFile)
+        let hitSoundEntry = findEntryInZip(hitSoundFilename, zipIndex)
+        if(hitSoundEntry != null) {
+          hitSounds[hitSoundFilename] = await getEntryUrl(hitSoundEntry)
+          let format = getExtension(hitSoundEntry.name)
           if(format != null) hitSoundFormats[hitSoundFilename] = format
-          createdUrls++
         }
       }
       if(beatmap.backgroundFilename != null) {
         if(backgrounds[beatmap.backgroundFilename] != null) {
           image = backgrounds[beatmap.backgroundFilename]
         } else {
-          let imageFile = findFileInZip(beatmap.backgroundFilename, zipIndex)
-          if(imageFile != null) {
-            image = createObjectUrl(zipContent[imageFile], imageFile)
+          let imageEntry = findEntryInZip(beatmap.backgroundFilename, zipIndex)
+          if(imageEntry != null) {
+            image = await getEntryUrl(imageEntry)
             backgrounds[beatmap.backgroundFilename] = image
-            createdUrls++
           }
         }
-      }
-      if(createdUrls >= 16 && createdUrls % 16 == 0) {
-        await new Promise((resolve) => setTimeout(resolve, 0))
       }
     } catch(err) {
       console.log(err)
@@ -430,7 +432,7 @@ export default {
     for(let file of files) {
       let extension = file.name.match(/\.([a-zA-Z0-9]+)$/i)
       if(extension == null) continue
-      switch(extension[1]) {
+      switch(extension[1].toLowerCase()) {
         case 'osz':
           return freezeDifficulties(await processOsz(file))
         case 'osu':

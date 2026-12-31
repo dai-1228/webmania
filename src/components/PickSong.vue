@@ -90,6 +90,9 @@ import StarRating from '../plugins/star-rating'
 import Xdc1 from '../plugins/xdc1'
 import { mapActions, mapGetters } from 'vuex';
 
+const starRatingCache = new WeakMap()
+const danCache = new WeakMap()
+
 export default {
   name: 'PickSong',
   data() {
@@ -106,6 +109,7 @@ export default {
       timingWindows: 0,
       danLabel: '',
       danNumeric: '',
+      danToken: 0,
       songRateRules: [
         v  => !isNaN(Number(v)) ? true : this.$t('rules.number'),
         v  => v >= 0.1 && v <= 20 ? true : this.$t('rules.value', {min: 0.1, max: 20}),
@@ -197,27 +201,59 @@ export default {
     calcStarRatings() {
       if(this.innerDifficulties[this.selectedDifficulty] != null)
         this.timingWindows = this.innerDifficulties[this.selectedDifficulty].beatmap.timingWindows
+      const rate = Number(this.songRate)
       for(let difficulty of this.innerDifficulties) {
-        difficulty.starRating = StarRating.getStarRating(difficulty.beatmap.notes, parseInt(difficulty.beatmap.keys), this.songRate)
+        const beatmap = difficulty.beatmap
+        let cache = starRatingCache.get(beatmap)
+        if(cache == null) {
+          cache = new Map()
+          starRatingCache.set(beatmap, cache)
+        }
+        let starRating = cache.get(rate)
+        if(starRating == null) {
+          starRating = StarRating.getStarRating(beatmap.notes, parseInt(beatmap.keys), rate)
+          cache.set(rate, starRating)
+        }
+        difficulty.starRating = starRating
       }
       this.innerDifficulties.sort((difficulty1, difficulty2) => difficulty1.starRating - difficulty2.starRating)
       this.updateDan()
     },
     updateDan() {
+      const token = ++this.danToken
       this.danLabel = ''
       this.danNumeric = ''
       let difficulty = this.innerDifficulties[this.selectedDifficulty]
       if(difficulty == null) return
       if(parseInt(difficulty.beatmap.keys) !== 4) return
-      try {
-        let result = Xdc1.calculate(difficulty.beatmap.notes, this.songRate)
-        if(result != null && result.dan != null) {
-          this.danLabel = result.dan.label
-          this.danNumeric = result.dan.numeric
-        }
-      } catch(err) {
-        console.log('Dan calculation failed', err)
+      const rate = Number(this.songRate)
+      let cache = danCache.get(difficulty.beatmap)
+      let cached = cache != null ? cache.get(rate) : null
+      if(cached != null) {
+        this.danLabel = cached.label
+        this.danNumeric = cached.numeric
+        return
       }
+      setTimeout(() => {
+        if(token !== this.danToken) return
+        if(this.innerDifficulties[this.selectedDifficulty] !== difficulty) return
+        if(Number(this.songRate) !== rate) return
+        try {
+          let result = Xdc1.calculate(difficulty.beatmap.notes, rate)
+          if(result != null && result.dan != null) {
+            let map = danCache.get(difficulty.beatmap)
+            if(map == null) {
+              map = new Map()
+              danCache.set(difficulty.beatmap, map)
+            }
+            map.set(rate, result.dan)
+            this.danLabel = result.dan.label
+            this.danNumeric = result.dan.numeric
+          }
+        } catch(err) {
+          console.log('Dan calculation failed', err)
+        }
+      }, 0)
     },
     playSong() {
       this.$emit('close')

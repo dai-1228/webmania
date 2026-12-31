@@ -1,5 +1,17 @@
 'use strict';
 
+const NOTE_TIMING_FRACTIONS = [
+  [0, 1], [1, 1],
+  [1 / 2, 2],
+  [1 / 3, 3], [2 / 3, 3],
+  [1 / 4, 4], [3 / 4, 4],
+  [1 / 6, 6], [5 / 6, 6],
+  [1 / 8, 8], [3 / 8, 8], [5 / 8, 8], [7 / 8, 8],
+  [1 / 12, 12], [5 / 12, 12], [7 / 12, 12], [11 / 12, 12],
+  [1 / 16, 16], [3 / 16, 16], [5 / 16, 16], [7 / 16, 16],
+  [9 / 16, 16], [11 / 16, 16], [13 / 16, 16], [15 / 16, 16],
+];
+
 function beatmapParser() {
   var beatmap = {
     nbNotes: 0,
@@ -28,10 +40,19 @@ function beatmapParser() {
    * @return {Object} timingPoint
    */
   var getTimingPoint = function (offset) {
-    for (var i = beatmap.timingPoints.length - 1; i >= 0; i--) {
-      if (beatmap.timingPoints[i].offset <= offset) { return beatmap.timingPoints[i]; }
+    var timingPoints = beatmap.timingPoints;
+    if (timingPoints.length === 0) return undefined;
+    var lo = 0, hi = timingPoints.length - 1, found = -1;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (timingPoints[mid].offset <= offset) {
+        found = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
     }
-    return beatmap.timingPoints[0];
+    return found >= 0 ? timingPoints[found] : timingPoints[0];
   };
 
   /**
@@ -163,25 +184,15 @@ function beatmapParser() {
    * @param  {String} line
    */
   var findTimingOfNote = function (beatLength, noteTime) {
-    let timings = [
-      [1, [0, beatLength]],
-      [2, [beatLength / 2,]],
-      [3, [beatLength / 3, beatLength * 2 / 3]],
-      [4, [beatLength / 4, beatLength * 3 / 4]],
-      [6, [beatLength / 6, beatLength * 5 / 6]],
-      [8, [beatLength / 8, beatLength * 3 / 8, beatLength * 5 / 8, beatLength * 7 / 8]],
-      [12, [beatLength / 12, beatLength * 5 / 12, beatLength * 7 / 12, beatLength * 11 / 12]],
-      [16, [beatLength / 16, beatLength * 3 / 16, beatLength * 5 / 16, beatLength * 7 / 16, beatLength * 9 / 16, beatLength * 11 / 16, beatLength * 13 / 16, beatLength * 15 / 16]],
-    ]
     let difference = Number.POSITIVE_INFINITY
     let result = 16
 
-    for(let i = 0; i < timings.length; i++) {
-      for(let j = 0; j < timings[i][1].length; j++) {
-        if(Math.abs(noteTime - timings[i][1][j]) < difference) {
-          difference = Math.abs(noteTime - timings[i][1][j])
-          result = timings[i][0]
-        }
+    for(let i = 0; i < NOTE_TIMING_FRACTIONS.length; i++) {
+      let item = NOTE_TIMING_FRACTIONS[i]
+      let diff = Math.abs(noteTime - beatLength * item[0])
+      if(diff < difference) {
+        difference = diff
+        result = item[1]
       }
     }
 
