@@ -17,10 +17,13 @@ export default {
     // The first note's stored state is all zeros + overall 1, and its hold
     // timer is not updated until the second note.
     const first_note = notes[0];
-    while(first_note.startTime > interval_end_time) {
-      strain_table.push(max_strain);
-      max_strain = 0;
-      interval_end_time += strain_step;
+    if(first_note.startTime > interval_end_time) {
+      const steps = Math.ceil((first_note.startTime - interval_end_time) / strain_step);
+      if(steps > 1000) {
+        interval_end_time += steps * strain_step;
+      } else {
+        for(let s = 0; s < steps; s++) interval_end_time += strain_step;
+      }
     }
     let first_strain = individual_strains[first_note.key] + overall_strain;
     if(first_strain > max_strain) max_strain = first_strain;
@@ -32,8 +35,19 @@ export default {
     for(let index = 1; index < notes.length; index++) {
       const note = notes[index];
       while(note.startTime > interval_end_time) {
-        strain_table.push(max_strain);
         const elapsed = (interval_end_time - previous_start) / 1000;
+        if(elapsed > 700) {
+          if(max_strain > 0) strain_table.push(max_strain);
+          const steps = Math.ceil((note.startTime - interval_end_time) / strain_step);
+          if(steps > 1000) {
+            interval_end_time += steps * strain_step;
+          } else {
+            for(let s = 0; s < steps; s++) interval_end_time += strain_step;
+          }
+          max_strain = 0;
+          break;
+        }
+        if(max_strain > 0) strain_table.push(max_strain);
         max_strain = individual_strains[previous_key] * (individual_decay_base ** elapsed) +
           overall_strain * (overall_decay_base ** elapsed);
         interval_end_time += strain_step;

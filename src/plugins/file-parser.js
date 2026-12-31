@@ -122,10 +122,12 @@ var freezeDifficulties = function(difficulties) {
       }
       Object.freeze(beatmap)
     }
-    if(difficulty.hitSounds != null && !Object.isFrozen(difficulty.hitSounds))
-      Object.freeze(difficulty.hitSounds)
-    if(difficulty.hitSoundFormats != null && !Object.isFrozen(difficulty.hitSoundFormats))
-      Object.freeze(difficulty.hitSoundFormats)
+    if(!difficulty.lazyMedia) {
+      if(difficulty.hitSounds != null && !Object.isFrozen(difficulty.hitSounds))
+        Object.freeze(difficulty.hitSounds)
+      if(difficulty.hitSoundFormats != null && !Object.isFrozen(difficulty.hitSoundFormats))
+        Object.freeze(difficulty.hitSoundFormats)
+    }
   }
   return difficulties
 }
@@ -381,37 +383,60 @@ var processOsz = async function(file) {
   }
 
   let difficulties = []
-  let hitSounds = {}
-  let hitSoundFormats = {}
-  let backgrounds = {}
   for(let beatmap of beatmaps) {
-    let image
-    try {
-      for(let hitSoundFilename of beatmap.hitSoundsFilenames) {
-        if(hitSounds[hitSoundFilename]) continue
-        let hitSoundEntry = findEntryInZip(hitSoundFilename, zipIndex)
-        if(hitSoundEntry != null) {
-          hitSounds[hitSoundFilename] = await getEntryUrl(hitSoundEntry)
-          let format = getExtension(hitSoundEntry.name)
-          if(format != null) hitSoundFormats[hitSoundFilename] = format
-        }
-      }
-      if(beatmap.backgroundFilename != null) {
-        if(backgrounds[beatmap.backgroundFilename] != null) {
-          image = backgrounds[beatmap.backgroundFilename]
-        } else {
-          let imageEntry = findEntryInZip(beatmap.backgroundFilename, zipIndex)
-          if(imageEntry != null) {
-            image = await getEntryUrl(imageEntry)
-            backgrounds[beatmap.backgroundFilename] = image
-          }
-        }
-      }
-    } catch(err) {
-      console.log(err)
-      continue
+    let hitSoundEntries = beatmap.hitSoundsFilenames.map(function(name) {
+      return { name: name, entry: findEntryInZip(name, zipIndex) }
+    })
+    let backgroundEntry = beatmap.backgroundFilename != null
+      ? findEntryInZip(beatmap.backgroundFilename, zipIndex)
+      : null
+    let difficulty = {
+      beatmap: beatmap,
+      image: null,
+      hitSounds: {},
+      hitSoundFormats: {},
+      starRating: 0,
+      lazyMedia: true,
+      _imagePromise: null,
+      _mediaPromise: null,
     }
-    difficulties.push({ beatmap: beatmap, image: image, hitSounds: hitSounds, hitSoundFormats: hitSoundFormats, starRating: 0 })
+    difficulty.loadImage = function() {
+      if(difficulty.image != null) return Promise.resolve(difficulty.image)
+      if(difficulty._imagePromise == null) {
+        difficulty._imagePromise = (async function() {
+          if(backgroundEntry != null) {
+            try {
+              difficulty.image = await getEntryUrl(backgroundEntry)
+            } catch(err) {
+              console.log(err)
+            }
+          }
+          return difficulty.image
+        })()
+      }
+      return difficulty._imagePromise
+    }
+    difficulty.loadMedia = function() {
+      if(difficulty._mediaPromise == null) {
+        difficulty._mediaPromise = (async function() {
+          await difficulty.loadImage()
+          for(let item of hitSoundEntries) {
+            if(item.entry == null || difficulty.hitSounds[item.name] != null) continue
+            try {
+              let url = await getEntryUrl(item.entry)
+              difficulty.hitSounds[item.name] = url
+              let format = getExtension(item.entry.name)
+              if(format != null) difficulty.hitSoundFormats[item.name] = format
+            } catch(err) {
+              console.log(err)
+            }
+          }
+          return difficulty
+        })()
+      }
+      return difficulty._mediaPromise
+    }
+    difficulties.push(difficulty)
   }
   return difficulties
 }

@@ -144,6 +144,10 @@ const GRID_MS = 25.0;
 const DUP_MS = 10;
 const LN_W = 3.997;
 const LN_X = 1.3275;
+// Pathological charts (for example a placeholder note at 1e9 ms) would make
+// the 25ms strain grid huge enough to freeze low-end machines.
+const MAX_GRID_POINTS = 120000;
+const MAX_NOTES = 50000;
 
 // dan scale constants (dan_scale.py)
 const POINTS_A = 30.0;
@@ -1435,6 +1439,9 @@ function analyse(notes) {
     end = Math.max(end, n.h, n.t);
     anyLn = anyLn || n.t >= 0;
   }
+  if (seq.length > MAX_NOTES || Math.floor((end + 1000.0) / GRID_MS) + 1 > MAX_GRID_POINTS) {
+    return a;
+  }
   const grid = a.grid;
   for (let t = 0.0; t <= end + 1000.0; t += GRID_MS) grid.push(t);
   const x = hitWindowUnit();
@@ -1546,6 +1553,7 @@ function calculate(notes, rate) {
   if (rate === undefined || rate === null) rate = 1.0;
   if (!Array.isArray(notes) || notes.length < 2) return null;
   const raw = [];
+  let maxTime = 0;
   for (let i = 0; i < notes.length; i++) {
     const n = notes[i];
     let h = n.startTime;
@@ -1556,7 +1564,12 @@ function calculate(notes, rate) {
     }
     if (h < 0) throw new Error('negative note time');
     if (t >= 0 && t < h) t = -1;
+    if (h > maxTime) maxTime = h;
+    if (t > maxTime) maxTime = t;
     raw.push({ k: n.key, h: h, t: t });
+  }
+  if (raw.length > MAX_NOTES || Math.floor((maxTime + 1000.0) / GRID_MS) + 1 > MAX_GRID_POINTS) {
+    return null;
   }
   raw.sort((a, b) => a.h !== b.h ? a.h - b.h : a.k - b.k);
   const result = analyse(raw);

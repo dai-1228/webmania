@@ -23,7 +23,8 @@
           <h2 class="text-center">{{ innerDifficulties[selectedDifficulty].beatmap.artist }} - {{ innerDifficulties[selectedDifficulty].beatmap.title }}</h2>
           <h3 class="text-center ma-4">{{ innerDifficulties[selectedDifficulty].beatmap.difficultyName }}</h3>
           <div class="d-flex flex-row justify-center align-center ma-4">
-            <img class="beatmap-image" :src="innerDifficulties[selectedDifficulty].image"/>
+            <img v-if="innerDifficulties[selectedDifficulty].image" class="beatmap-image" :src="innerDifficulties[selectedDifficulty].image"/>
+            <div v-else class="beatmap-image"></div>
             <div class="mx-4">
               <div>{{ $t('picksong.starrating') }}: {{ innerDifficulties[selectedDifficulty].starRating.toFixed(2) }}</div>
               <div v-if="danLabel">{{ $t('picksong.dan') }}: {{ danLabel }}<span v-if="danNumeric"> ({{ danNumeric }})</span></div>
@@ -68,6 +69,8 @@
           color="blue darken-1"
           @click="playSong"
           class="mx-4"
+          :loading="loadingMedia"
+          :disabled="loadingMedia"
         >
           {{ $t('picksong.play') }}
         </v-btn>
@@ -110,6 +113,7 @@ export default {
       danLabel: '',
       danNumeric: '',
       danToken: 0,
+      loadingMedia: false,
       songRateRules: [
         v  => !isNaN(Number(v)) ? true : this.$t('rules.number'),
         v  => v >= 0.1 && v <= 20 ? true : this.$t('rules.value', {min: 0.1, max: 20}),
@@ -225,6 +229,9 @@ export default {
       this.danNumeric = ''
       let difficulty = this.innerDifficulties[this.selectedDifficulty]
       if(difficulty == null) return
+      if(typeof difficulty.loadImage === 'function' && difficulty.image == null) {
+        difficulty.loadImage()
+      }
       if(parseInt(difficulty.beatmap.keys) !== 4) return
       const rate = Number(this.songRate)
       let cache = danCache.get(difficulty.beatmap)
@@ -255,11 +262,24 @@ export default {
         }
       }, 0)
     },
-    playSong() {
+    async playSong() {
+      if(this.loadingMedia) return
+      const difficulty = this.innerDifficulties[this.selectedDifficulty]
+      if(difficulty == null) return
+      if(typeof difficulty.loadMedia === 'function') {
+        this.loadingMedia = true
+        try {
+          await difficulty.loadMedia()
+        } catch(err) {
+          console.log('Media loading failed', err)
+        } finally {
+          this.loadingMedia = false
+        }
+      }
       this.$emit('close')
       let canvas = document.getElementById('gameCanvas')
       if(canvas != null) {
-        let loadSongEvent = new CustomEvent('loadSong', {'detail': {...this.innerDifficulties[this.selectedDifficulty], songRate: this.songRate, timingWindows: this.timingWindows, mods: this.mods } })
+        let loadSongEvent = new CustomEvent('loadSong', {'detail': {...difficulty, songRate: this.songRate, timingWindows: this.timingWindows, mods: this.mods } })
         canvas.dispatchEvent(loadSongEvent)
         if(this.fullscreen) {
           let makeFullscreenEvent = new CustomEvent('makeFullscreen')
