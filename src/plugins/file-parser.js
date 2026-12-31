@@ -177,6 +177,7 @@ var readDirectory = async function(reader) {
 var readAllFileEntries = async function(fileEntries) {
   let files = []
   for(let fileEntry of fileEntries) {
+    if(fileEntry == null) continue
     if(fileEntry.isFile) {
       files.push(await readFileEntry(fileEntry))
     } else if(fileEntry.isDirectory) {
@@ -417,6 +418,7 @@ export default {
   releaseObjectUrls,
   async parseFiles(items) {
     let files = []
+    items = Array.isArray(items) ? items.filter(item => item != null) : []
     if(items.length == 0) return files
     releaseObjectUrls()
     if(items.length == 1 && items[0].isDirectory) {

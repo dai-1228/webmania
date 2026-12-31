@@ -61,6 +61,7 @@ export default {
       error: false,
       errorCode: 'corruptosz',
       loading: false,
+      loadToken: 0,
     };
   },
   created() {
@@ -88,6 +89,7 @@ export default {
   },
   methods: {
     async onDrop(e) {
+      const token = ++this.loadToken
       const droppedFiles = e.dataTransfer && e.dataTransfer.files
         ? Array.from(e.dataTransfer.files)
         : []
@@ -96,23 +98,30 @@ export default {
         return
       }
       this.loading = true
+      this.error = false
       try {
         let files = []
-        for(let item of e.dataTransfer.items) {
-          if (item != null && item.kind == 'file')
-            files.push(item.webkitGetAsEntry())
+        const items = e.dataTransfer && e.dataTransfer.items ? Array.from(e.dataTransfer.items) : []
+        for(let item of items) {
+          if (item != null && item.kind == 'file' && typeof item.webkitGetAsEntry === 'function') {
+            const entry = item.webkitGetAsEntry()
+            if (entry != null) files.push(entry)
+          }
         }
         if(files.length == 0) return
+        const difficulties = await FileParser.parseFiles(files)
+        if(token !== this.loadToken) return
         let header = document.getElementById('header')
         if(header != null) {
-          let newDifficultiesEvent = new CustomEvent('newDifficulties', {'detail': await FileParser.parseFiles(files)})
+          let newDifficultiesEvent = new CustomEvent('newDifficulties', {'detail': difficulties})
           header.dispatchEvent(newDifficultiesEvent)
         }
       } catch(err) {
-        this.errorCode = err
+        if(token !== this.loadToken) return
+        this.errorCode = typeof err === 'string' ? err : 'invalidformat'
         this.error = true
       } finally {
-        this.loading = false
+        if(token === this.loadToken) this.loading = false
       }
     },
     async onDropOsk(file) {
